@@ -95,7 +95,7 @@ class _ReadRetryGitHubClient(GitHubClient):
                 except OSError: pass
 
     def fetch_authority_reads(self, queries):
-        """Seven fresh fixed-role reads; no results survive this call."""
+        """Fetch the seven fixed roles, sharing identical GETs within this check."""
         self._check_owner()
         repository = r'/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
         roles = {'host-repository': repository, 'target-repository': repository,
@@ -110,23 +110,27 @@ class _ReadRetryGitHubClient(GitHubClient):
                        or any(p in ('.', '..') for p in q[1].split('/')) for q in queries)
                 or {q[0] for q in queries} != set(roles)):
             raise GitHubUnavailable('Invalid live authority read batch')
-        def fetch(query):
+        paths = tuple(dict.fromkeys(path for _, path in queries))
+
+        def fetch(path):
             client = getattr(self._worker_local, 'client', None)
             if client is None:
                 client = _ReadRetryGitHubClient(self._token, timeout=self.timeout, transport=self._transport)
                 self._worker_local.client = client
                 with self._workers_lock: self._workers.append(client)
-            return query[0], client.request('GET', query[1])[0]
+            return path, client.request('GET', path)[0]
         with self._batch_lock:
             if self._closed:
                 raise GitHubUnavailable('Live GitHub client is closed')
             if self._executor is None:
-                self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='live-authority-get')
+                self._executor = ThreadPoolExecutor(max_workers=len(roles), thread_name_prefix='live-authority-get')
             futures = []
             try:
-                for query in queries: futures.append(self._executor.submit(fetch, query))
+                for path in paths:
+                    futures.append(self._executor.submit(fetch, path))
                 wait(futures)
-                return dict(f.result() for f in futures)
+                responses = dict(f.result() for f in futures)
+                return {role: responses[path] for role, path in queries}
             except BaseException:
                 wait(futures)  # Never leave a late read running into another batch.
                 self._close_workers()

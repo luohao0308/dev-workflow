@@ -466,19 +466,20 @@ class PersistentLiveClientTests(unittest.TestCase):
 
     def queries(self):
         root='/repos/sample/target'
-        return (('host-repository',root),('target-repository',root),('ledger-repository',root),
+        return (('host-repository',root),('target-repository',root),('ledger-repository','/repos/sample/ledger'),
                 ('oidc-subject',root+'/actions/oidc/customization/sub'),
                 ('workflow-run',root+'/actions/runs/123'),
                 ('protected-environment',root+'/environments/compose-review'),
                 ('approvals',root+'/actions/runs/123/approvals'))
 
-    def test_authority_batch_seven_fresh_reads_overlap_on_at_most_four_connections(self):
+    def test_authority_batch_shares_identical_gets_and_refreshes_each_unique_path(self):
         import threading
         lock=threading.Lock();active=[0];peak=[0];guards=[]
+        wave=threading.Barrier(6)
         handler=self.server.RequestHandlerClass;original=handler.do_GET
         def delayed(peer):
             with lock: active[0]+=1;peak[0]=max(peak[0],active[0])
-            try: threading.Event().wait(.1);original(peer)
+            try: wave.wait(timeout=5);original(peer)
             finally:
                 with lock: active[0]-=1
         handler.do_GET=delayed
@@ -492,10 +493,12 @@ class PersistentLiveClientTests(unittest.TestCase):
             first=self.client.fetch_authority_reads(self.queries())
             second=self.client.fetch_authority_reads(self.queries())
         self.assertEqual(set(first),{q[0] for q in self.queries()})
-        self.assertEqual(len(self.calls),14);self.assertEqual(len(guards),14)
-        self.assertTrue(all(v['n']>7 for v in second.values()))
-        self.assertGreaterEqual(peak[0],2);self.assertLessEqual(peak[0],4)
-        self.assertLessEqual(self.accepts,4)
+        self.assertEqual(len(self.calls),12);self.assertEqual(len(guards),12)
+        self.assertEqual([path for _,path in self.calls].count('/repos/sample/target'),2)
+        self.assertEqual(first['host-repository'],first['target-repository'])
+        self.assertTrue(all(v['n']>6 for v in second.values()))
+        self.assertEqual(peak[0],6)
+        self.assertEqual(self.accepts,6)
         self.client.close();self.assertEqual(self.client._workers,[]);self.assertIsNone(self.client._executor)
 
     def test_failed_batch_drains_every_read_and_next_batch_is_fresh(self):
@@ -508,16 +511,16 @@ class PersistentLiveClientTests(unittest.TestCase):
         handler.do_GET=failing
         with patch.object(live.time,'sleep'),self.assertRaises(live.GitHubUnavailable):
             self.client.fetch_authority_reads(self.queries())
-        self.assertEqual(len(self.calls),9)
+        self.assertEqual(len(self.calls),8)
         self.assertEqual(self.client._workers,[]);self.assertIsNone(self.client._executor)
         handler.do_GET=original
         values=self.client.fetch_authority_reads(self.queries())
-        self.assertEqual(len(self.calls),16);self.assertTrue(all(v['n']>9 for v in values.values()))
+        self.assertEqual(len(self.calls),14);self.assertTrue(all(v['n']>8 for v in values.values()))
 
     def test_post_guard_can_reenter_batch_without_parent_connection_deadlock(self):
         def guard():self.client.fetch_authority_reads(self.queries())
         self.client.request('POST','/repos/sample/target/git/refs',{},before_send=guard)
-        self.assertEqual([m for m,_ in self.calls].count('GET'),7)
+        self.assertEqual([m for m,_ in self.calls].count('GET'),6)
         self.assertEqual([m for m,_ in self.calls].count('POST'),1)
 
     def test_close_drains_active_batch_and_cannot_start_new_workers_afterward(self):
@@ -539,7 +542,7 @@ class PersistentLiveClientTests(unittest.TestCase):
             release.set();reader.join(5)
             if closer.ident is not None:closer.join(5)
         self.assertFalse(reader.is_alive());self.assertFalse(closer.is_alive())
-        self.assertEqual(errors,[]);self.assertTrue(closed.is_set());self.assertEqual(len(self.calls),7)
+        self.assertEqual(errors,[]);self.assertTrue(closed.is_set());self.assertEqual(len(self.calls),6)
         self.assertEqual(self.client._workers,[]);self.assertIsNone(self.client._executor)
         with self.assertRaises(live.GitHubUnavailable):self.client.fetch_authority_reads(self.queries())
         with self.assertRaises(live.GitHubUnavailable):self.client.request('GET','/repos/sample/target')
