@@ -33,6 +33,8 @@ CONFIG = dict(DW_AUTH_LEDGER_REPOSITORY='luohao0308/dev-workflow-authority-ledge
               DW_AUTH_LEDGER_SHA='9792b607154fb9a7ed331dc2b9c06c7dacbd7d12',
               DW_AUTH_REVIEWER_ID='84822776')
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ISSUER_IDLE_LIMIT = 10
+ISSUER_REUSED_SOCKET_TIMEOUT = 4
 
 
 class LiveReviewBlocked(ValueError):
@@ -61,6 +63,7 @@ class _ReadRetryGitHubClient(GitHubClient):
         self._network_lock = threading.RLock()
         self._connection = None
         self._issuer_connection = None
+        self._issuer_last_read = None
         self._owner_pid = os.getpid()
         self._batch_lock = threading.RLock()
         self._workers_lock = threading.Lock()
@@ -84,6 +87,7 @@ class _ReadRetryGitHubClient(GitHubClient):
 
     def _drop_issuer_connection(self):
         connection, self._issuer_connection = self._issuer_connection, None
+        self._issuer_last_read = None
         if connection is not None:
             try:
                 connection.close()
@@ -96,6 +100,9 @@ class _ReadRetryGitHubClient(GitHubClient):
         with self._network_lock:
             if self._closed:
                 raise GitHubUnavailable('Live GitHub client is closed')
+            if (self._issuer_last_read is not None
+                    and time.monotonic() - self._issuer_last_read >= ISSUER_IDLE_LIMIT):
+                self._drop_issuer_connection()
             try:
                 for attempt in range(2):
                     reused = self._issuer_connection is not None
@@ -106,11 +113,13 @@ class _ReadRetryGitHubClient(GitHubClient):
                         self._issuer_connection = HTTPSConnection('token.actions.githubusercontent.com', 443,
                             timeout=15, context=context)
                     try:
+                        if reused and self._issuer_connection.sock is not None:
+                            self._issuer_connection.sock.settimeout(ISSUER_REUSED_SOCKET_TIMEOUT)
                         self._issuer_connection.request('GET', '/.well-known/jwks',
                             headers={'Accept': 'application/json', 'Cache-Control': 'no-cache',
                                      'User-Agent': 'dev-workflow-release'})
                         response = self._issuer_connection.getresponse()
-                    except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+                    except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError, TimeoutError):
                         if not reused or attempt != 0:
                             raise
                         self._drop_issuer_connection()
@@ -131,6 +140,8 @@ class _ReadRetryGitHubClient(GitHubClient):
                         raise GitHubUnavailable('OIDC issuer response invalid')
                     if response.will_close:
                         self._drop_issuer_connection()
+                    else:
+                        self._issuer_last_read = time.monotonic()
                     return raw
             except (OSError, http.client.HTTPException, GitHubUnavailable):
                 self._drop_issuer_connection()

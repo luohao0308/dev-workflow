@@ -492,6 +492,23 @@ class PersistentLiveClientTests(unittest.TestCase):
         request.assert_called_once()
         self.assertEqual(self.accepts, 2)
 
+    def test_issuer_discards_connection_left_idle_during_human_review(self):
+        self.client.fetch_oidc_keys()
+        self.client._issuer_last_read -= live.ISSUER_IDLE_LIMIT+1
+        idle=self.client._issuer_connection
+        with patch.object(idle,'request',wraps=idle.request) as request:
+            self.client.fetch_oidc_keys()
+        request.assert_not_called()
+        self.assertEqual(self.accepts,2)
+        self.assertEqual(self.calls,[('GET','/.well-known/jwks')]*2)
+
+    def test_issuer_timeout_on_reused_connection_retries_exactly_one_fresh_get(self):
+        self.client.fetch_oidc_keys()
+        with patch.object(self.client._issuer_connection,'getresponse',side_effect=TimeoutError) as response:
+            self.client.fetch_oidc_keys()
+        response.assert_called_once()
+        self.assertEqual(self.accepts,2)
+
     def test_issuer_redirect_is_rejected_and_connection_is_dropped(self):
         handler=self.server.RequestHandlerClass
         def redirect(peer):
