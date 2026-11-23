@@ -84,7 +84,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         _deny('OIDC key endpoint redirected')
 
 
-def verify_oidc(token):
+def verify_oidc(token, *, read_keys=None):
     """Authenticate RS256 JWT against issuer keys using fixed host OpenSSL."""
     if not isinstance(token, str) or len(token) > 32768 or token.count('.') != 2:
         _deny('Invalid OIDC token')
@@ -94,9 +94,12 @@ def verify_oidc(token):
     if header.get('alg') != 'RS256' or not isinstance(header.get('kid'), str) or header.get('crit'):
         _deny('Unsupported OIDC signature')
     try:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-        with opener.open(ISSUER + '/.well-known/jwks', timeout=15) as response:
-            raw = response.read(262145)
+        if read_keys is None:
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+            with opener.open(ISSUER + '/.well-known/jwks', timeout=15) as response:
+                raw = response.read(262145)
+        else:
+            raw = read_keys()
         if len(raw) > 262144:
             _deny('OIDC key response too large')
         keys = _json(raw).get('keys')

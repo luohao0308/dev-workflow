@@ -82,7 +82,7 @@ class ReadRetryTests(unittest.TestCase):
         if pid == 0:
             os.close(reader)
             try:
-                for call in (client.close, lambda: client.request('GET', '/repos/sample/target'),
+                for call in (client.close, client.fetch_oidc_keys, lambda: client.request('GET', '/repos/sample/target'),
                              lambda: client.fetch_authority_reads(PersistentLiveClientTests.queries(None))):
                     try: call()
                     except live.GitHubUnavailable: pass
@@ -163,6 +163,9 @@ class LiveReviewTests(unittest.TestCase):
         with patch.object(live, 'GitHubFullBodyApprovalV3') as approval:
             self.host._approval('a.b.c', 'request', 'policy')
         self.assertIs(approval.call_args.args[0], client)
+        verifier=approval.call_args.kwargs['verifier']
+        self.assertIs(verifier.func,live.verify_oidc)
+        self.assertEqual(verifier.keywords['read_keys'],client.fetch_oidc_keys)
 
     def test_approval_uses_default_verifier(self):
         with patch.object(live, 'GitHubFullBodyApprovalV3') as approval:
@@ -408,7 +411,7 @@ class PersistentLiveClientTests(unittest.TestCase):
         import ssl, threading, http.client
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         owner = self
-        self.calls = []; self.accepts = 0
+        self.calls = []; self.issuer_headers = []; self.accepts = 0
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.1'
             def log_message(self, *args): pass
@@ -420,6 +423,8 @@ class PersistentLiveClientTests(unittest.TestCase):
                 self.do_GET()
             def do_GET(self):
                 owner.calls.append((self.command, self.path))
+                if self.path == '/.well-known/jwks':
+                    owner.issuer_headers.append(dict(self.headers.items()))
                 if self.path.endswith('/lost'):
                     self.close_connection = True
                     self.connection.shutdown(__import__('socket').SHUT_RDWR)
@@ -455,7 +460,7 @@ class PersistentLiveClientTests(unittest.TestCase):
         context = self.real_context_factory(cafile=self.directory/'ca.pem')
         real_connection = http.client.HTTPSConnection
         def connect(host, port, *, timeout, context):
-            self.assertEqual((host, port), ('api.github.com', 443))
+            self.assertIn((host,port), (('api.github.com',443),('token.actions.githubusercontent.com',443)))
             self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED); self.assertTrue(context.check_hostname)
             return real_connection('localhost', self.server.server_port, timeout=timeout, context=context)
         self.factory = patch.object(live, 'HTTPSConnection', side_effect=connect).start()
@@ -463,6 +468,57 @@ class PersistentLiveClientTests(unittest.TestCase):
         patch.object(live.ssl, 'create_default_context', return_value=context).start()
         self.client = live._ReadRetryGitHubClient('test-token')
         self.addCleanup(self.client.close)
+
+    def test_issuer_gets_are_fresh_use_own_socket_and_send_no_api_token(self):
+        self.client.request('GET', '/repos/sample/target')
+        first = self.client.fetch_oidc_keys()
+        second = self.client.fetch_oidc_keys()
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.calls, [('GET','/repos/sample/target'), *[('GET','/.well-known/jwks')]*2])
+        self.assertEqual(self.accepts, 2)
+        self.assertEqual(len(self.issuer_headers), 2)
+        self.assertTrue(all('Authorization' not in headers and headers['Cache-Control']=='no-cache'
+                            for headers in self.issuer_headers))
+        self.client.close()
+        self.assertIsNone(self.client._issuer_connection)
+        with self.assertRaises(live.GitHubUnavailable):
+            self.client.fetch_oidc_keys()
+
+    def test_issuer_reconnects_once_after_idle_socket_is_lost(self):
+        first = self.client.fetch_oidc_keys()
+        with patch.object(self.client._issuer_connection, 'request',
+                          side_effect=live.http.client.RemoteDisconnected) as request:
+            self.assertNotEqual(self.client.fetch_oidc_keys(), first)
+        request.assert_called_once()
+        self.assertEqual(self.accepts, 2)
+
+    def test_issuer_redirect_is_rejected_and_connection_is_dropped(self):
+        handler=self.server.RequestHandlerClass
+        def redirect(peer):
+            self.calls.append((peer.command,peer.path))
+            peer.send_response(302)
+            peer.send_header('Location', 'https://evil.invalid/')
+            peer.send_header('Content-Length','0')
+            peer.end_headers()
+        handler.do_GET=redirect
+        with self.assertRaises(live.GitHubUnavailable):
+            self.client.fetch_oidc_keys()
+        self.assertEqual(self.calls,[('GET','/.well-known/jwks')])
+        self.assertIsNone(self.client._issuer_connection)
+
+    def test_issuer_ambiguous_framing_is_rejected_without_retry(self):
+        handler=self.server.RequestHandlerClass
+        def ambiguous(peer):
+            self.calls.append((peer.command,peer.path))
+            peer.send_response(200)
+            peer.send_header('Content-Length','0')
+            peer.send_header('Content-Length','2')
+            peer.end_headers()
+        handler.do_GET=ambiguous
+        with self.assertRaisesRegex(live.GitHubUnavailable, 'framing invalid'):
+            self.client.fetch_oidc_keys()
+        self.assertEqual(self.calls,[('GET','/.well-known/jwks')])
+        self.assertIsNone(self.client._issuer_connection)
 
     def queries(self):
         root='/repos/sample/target'

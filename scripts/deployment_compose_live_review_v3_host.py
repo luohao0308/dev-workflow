@@ -2,6 +2,7 @@
 from dataclasses import asdict
 from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime, timezone
+from functools import partial
 import io
 import http.client
 from http.client import HTTPSConnection
@@ -25,7 +26,7 @@ from deployment_contract_v2 import RequestV2
 from deployment_compose_approval_v3_host import (
     PROFILE, GitHubFullBodyApprovalV3, GitHubSceneRecoveryApprovalV3, SceneRecoveryApprovalPolicyV3)
 from release_github import GitHubClient, GitHubMutationUnavailable, GitHubUnavailable, MAX_RESPONSE
-from release_host import timestamp
+from release_host import timestamp, verify_oidc
 
 CONFIG = dict(DW_AUTH_LEDGER_REPOSITORY='luohao0308/dev-workflow-authority-ledger',
               DW_AUTH_LEDGER_ID='1436718662',
@@ -59,6 +60,7 @@ class _ReadRetryGitHubClient(GitHubClient):
         super().__init__(*args, **kwargs)
         self._network_lock = threading.RLock()
         self._connection = None
+        self._issuer_connection = None
         self._owner_pid = os.getpid()
         self._batch_lock = threading.RLock()
         self._workers_lock = threading.Lock()
@@ -77,6 +79,62 @@ class _ReadRetryGitHubClient(GitHubClient):
             self._closed = True
             self._close_workers()
         self._drop_connection()
+        with self._network_lock:
+            self._drop_issuer_connection()
+
+    def _drop_issuer_connection(self):
+        connection, self._issuer_connection = self._issuer_connection, None
+        if connection is not None:
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    def fetch_oidc_keys(self):
+        """Read fresh public issuer keys without an API credential or redirects."""
+        self._check_owner()
+        with self._network_lock:
+            if self._closed:
+                raise GitHubUnavailable('Live GitHub client is closed')
+            try:
+                for attempt in range(2):
+                    reused = self._issuer_connection is not None
+                    if not reused:
+                        context = ssl.create_default_context()
+                        if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+                            raise GitHubUnavailable('OIDC issuer TLS verification required')
+                        self._issuer_connection = HTTPSConnection('token.actions.githubusercontent.com', 443,
+                            timeout=15, context=context)
+                    try:
+                        self._issuer_connection.request('GET', '/.well-known/jwks',
+                            headers={'Accept': 'application/json', 'Cache-Control': 'no-cache',
+                                     'User-Agent': 'dev-workflow-release'})
+                        response = self._issuer_connection.getresponse()
+                    except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
+                        if not reused or attempt != 0:
+                            raise
+                        self._drop_issuer_connection()
+                    else:
+                        break
+                with response:
+                    if response.status != 200:
+                        raise GitHubUnavailable('OIDC issuer response unavailable')
+                    lengths = response.headers.get_all('Content-Length', [])
+                    encodings = response.headers.get_all('Transfer-Encoding', [])
+                    if (len(lengths) > 1 or len(encodings) > 1 or lengths and encodings
+                            or lengths and re.fullmatch(r'[0-9]+', lengths[0].strip()) is None
+                            or encodings and encodings[0].strip().lower() != 'chunked'):
+                        raise GitHubUnavailable('OIDC issuer response framing invalid')
+                    raw = response.read(262145)
+                    if (len(raw) > 262144 or response.length not in (None, 0)
+                            or not response.isclosed()):
+                        raise GitHubUnavailable('OIDC issuer response invalid')
+                    if response.will_close:
+                        self._drop_issuer_connection()
+                    return raw
+            except (OSError, http.client.HTTPException, GitHubUnavailable):
+                self._drop_issuer_connection()
+                raise
 
     def _close_workers(self):
         executor, self._executor = self._executor, None
@@ -256,9 +314,12 @@ class GitHubLiveReviewV3:
         return _ReadRetryGitHubClient(result.stdout.decode('ascii').strip())
 
     def _approval(self, token, request, policy):
-        # Deliberately no verifier override: real issuer/JWKS verification is mandatory.
+        # Keep the fixed verifier, with a dedicated TLS transport for the live client.
         approval_type = (GitHubSceneRecoveryApprovalV3 if type(policy) is SceneRecoveryApprovalPolicyV3
                          else GitHubFullBodyApprovalV3)
+        if type(self.client) is _ReadRetryGitHubClient:
+            verifier = partial(verify_oidc, read_keys=self.client.fetch_oidc_keys)
+            return approval_type(self.client, token, [request], policy, verifier=verifier)
         return approval_type(self.client, token, [request], policy)
 
     def _get(self, suffix):

@@ -504,6 +504,11 @@ class OIDCSignatureTests(unittest.TestCase):
                 with self.assertRaises(AuthorizationUnavailable):
                     host.verify_oidc(header + '.' + body + '.' + encode(bytes(len(signature))))
                 self.assertEqual(opener.open.call_args.args[0], host.ISSUER + '/.well-known/jwks')
+            read_keys = mock.Mock(return_value=keyset)
+            self.assertTrue(host.verify_oidc(token, read_keys=read_keys)['test'])
+            with self.assertRaises(AuthorizationUnavailable):
+                host.verify_oidc(header + '.' + body + '.' + encode(bytes(len(signature))), read_keys=read_keys)
+            self.assertEqual(read_keys.call_count, 2)
 
 
 if __name__ == '__main__':
