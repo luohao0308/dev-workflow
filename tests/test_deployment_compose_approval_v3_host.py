@@ -251,7 +251,7 @@ class ParallelAuthorityTests(unittest.TestCase):
 
     def fetch(self, _client, queries):
         self.batches.append(queries)
-        return {role: copy.deepcopy(self.client.data[path]) for role, path in queries}
+        return {role: self.client.request('GET',path)[0] for role,path in queries}
 
     def approval(self, verifier=None):
         return host.GitHubFullBodyApprovalV3(
@@ -321,23 +321,50 @@ class ParallelAuthorityTests(unittest.TestCase):
                 self.approval()
             fetch.assert_not_called()
 
-    def test_consumption_and_ledger_guards_keep_every_fresh_check(self):
+    def test_consumed_guard_reads_ledger_with_fresh_authority_without_second_post(self):
         def request(_client, *args, **kwargs):
             return self.client.request(*args, **kwargs)
         with self.batch_patch(), mock.patch.object(self.live._ReadRetryGitHubClient, 'request',
                                                   autospec=True, side_effect=request) as direct:
             approval = self.approval()
+            with self.assertRaises(AuthorizationUnavailable):
+                approval.check_consumed_intent(self.req)
+            self.assertEqual(len(self.batches),1)
             approval.consume(approval.validate(self.req), self.req)
-            self.assertEqual(len(self.batches), 4)  # constructor, validate, consume, before-send
+            self.assertEqual(len(self.batches), 4)
+            self.assertTrue(all(len(queries)==7 for queries in self.batches))
             approval.check_consumed_intent(self.req)
             self.assertEqual(len(self.batches), 5)
-            self.assertEqual([call.args[1] for call in direct.call_args_list], ['POST', 'GET'])
-            self.assertIn('/git/ref/', direct.call_args_list[-1].args[2])
+            marker=approval._ledger_marker(self.req)
+            path='/repos/sample/ledger/git/ref/'+marker
+            self.assertEqual(dict(self.batches[-1])['consumed-ledger'],path)
+            self.assertEqual(len(self.batches[-1]),8)
+            self.client.markers[marker]['object']['sha']='0'*40
+            with self.assertRaisesRegex(AuthorizationUnavailable,'ledger changed'):
+                approval.check_consumed_intent(self.req)
+            self.client.markers[marker]['object']['sha']=self.policy.ledger_sha
             self.client.data['/repos/sample/host/actions/runs/123/approvals'][0]['comment'] = 'revoked'
             with self.assertRaises(AuthorizationUnavailable):
                 approval.check_consumed_intent(self.req)
-            self.assertEqual(len(self.batches), 6)
-            self.assertEqual(direct.call_count, 2)
+            self.assertEqual(len(self.batches), 7)
+            self.assertEqual([call.args[1] for call in direct.call_args_list], ['POST'])
+
+    def test_consumed_guard_rejects_oidc_expiry_while_ledger_batch_is_in_flight(self):
+        import release_host
+        def direct(_client, *args, **kwargs):
+            return self.client.request(*args, **kwargs)
+        now=[release_host.time.time()]
+        def fetch_then_expire(client, queries):
+            values=self.fetch(client,queries)
+            if 'consumed-ledger' in dict(queries):
+                now[0]=self.claims['exp']
+            return values
+        with self.batch_patch(fetch_then_expire), mock.patch.object(self.live._ReadRetryGitHubClient,'request',
+                autospec=True,side_effect=direct), mock.patch.object(release_host.time,'time',side_effect=lambda:now[0]):
+            approval=self.approval()
+            approval.consume(approval.validate(self.req),self.req)
+            with self.assertRaisesRegex(AuthorizationUnavailable,'expired during authority verification'):
+                approval.check_consumed_intent(self.req)
 
     def test_fake_client_does_not_opt_in(self):
         with mock.patch.object(self.client, 'fetch_authority_reads', create=True) as fetch:

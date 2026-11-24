@@ -164,7 +164,7 @@ class _ReadRetryGitHubClient(GitHubClient):
                 except OSError: pass
 
     def fetch_authority_reads(self, queries):
-        """Fetch the seven fixed roles, sharing identical GETs within this check."""
+        """Fetch fresh authority roles and, for a consumed intent, its ledger ref."""
         self._check_owner()
         repository = r'/repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
         roles = {'host-repository': repository, 'target-repository': repository,
@@ -172,6 +172,9 @@ class _ReadRetryGitHubClient(GitHubClient):
                  'workflow-run': repository+r'/actions/runs/[1-9][0-9]*',
                  'protected-environment': repository+r'/environments/[A-Za-z0-9_-]+',
                  'approvals': repository+r'/actions/runs/[1-9][0-9]*/approvals'}
+        if type(queries) is tuple and len(queries) == 8:
+            roles['consumed-ledger'] = (repository+r'/git/ref/tags/workflow-compose-full-body-authorization-v3/'
+                                       r'[1-9][0-9]*/[a-f0-9]{64}/(?:deploy|rollback|recovery)')
         if (type(queries) is not tuple or len(queries) != len(roles)
                 or any(type(q) is not tuple or len(q) != 2 or type(q[0]) is not str
                        or q[0] not in roles or type(q[1]) is not str
@@ -192,7 +195,7 @@ class _ReadRetryGitHubClient(GitHubClient):
             if self._closed:
                 raise GitHubUnavailable('Live GitHub client is closed')
             if self._executor is None:
-                self._executor = ThreadPoolExecutor(max_workers=len(roles), thread_name_prefix='live-authority-get')
+                self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix='live-authority-get')
             futures = []
             try:
                 for path in paths:

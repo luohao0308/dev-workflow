@@ -574,6 +574,25 @@ class PersistentLiveClientTests(unittest.TestCase):
         self.assertEqual(self.accepts,6)
         self.client.close();self.assertEqual(self.client._workers,[]);self.assertIsNone(self.client._executor)
 
+    def test_consumed_ledger_joins_the_same_wave_and_arbitrary_refs_reject(self):
+        import threading
+        path='/repos/sample/ledger/git/ref/tags/workflow-compose-full-body-authorization-v3/123/'+'a'*64+'/deploy'
+        queries=self.queries()+(('consumed-ledger',path),)
+        handler=self.server.RequestHandlerClass
+        original=handler.do_GET
+        wave=threading.Barrier(7)
+        def synchronized(peer):
+            wave.wait(timeout=5)
+            original(peer)
+        handler.do_GET=synchronized
+        result=self.client.fetch_authority_reads(queries)
+        self.assertIn('consumed-ledger',result)
+        self.assertEqual(len(self.calls),7)
+        self.assertIn(('GET',path),self.calls)
+        with self.assertRaises(live.GitHubUnavailable):
+            self.client.fetch_authority_reads(self.queries()+(('consumed-ledger','/repos/sample/ledger/git/ref/heads/main'),))
+        self.assertEqual(len(self.calls),7)
+
     def test_failed_batch_drains_every_read_and_next_batch_is_fresh(self):
         handler=self.server.RequestHandlerClass;original=handler.do_GET
         def failing(peer):

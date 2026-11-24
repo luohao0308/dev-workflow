@@ -113,7 +113,7 @@ class GitHubFullBodyApprovalV3(GitHubActionsApproval):
     def _approval_environment(self):
         return self.policy.approval_environment
 
-    def _prefetch_authority(self):
+    def _live_authority_client(self):
         # Only this distribution's exact live client opts into parallel reads.
         # Fake clients and other protocol versions keep the base read sequence.
         if type(self) not in (GitHubFullBodyApprovalV3, GitHubSceneRecoveryApprovalV3):
@@ -130,7 +130,13 @@ class GitHubFullBodyApprovalV3(GitHubActionsApproval):
             _deny('Live approval client must come from trusted distribution')
         if type(self.client) is not module._ReadRetryGitHubClient:
             return None
-        result = self.client.fetch_authority_reads(self._authority_queries())
+        return self.client
+
+    def _prefetch_authority(self):
+        client = self._live_authority_client()
+        if client is None:
+            return None
+        result = client.fetch_authority_reads(self._authority_queries())
         if result is None:
             _deny('Invalid GitHub authority batch')
         return result
@@ -177,7 +183,23 @@ class GitHubFullBodyApprovalV3(GitHubActionsApproval):
 
     def check_consumed_intent(self, request):
         """Recheck live consent and consumed ledger only; never admit execution."""
-        return GitHubActionsApproval.guard(self, request)
+        if type(self) is not GitHubFullBodyApprovalV3:
+            return GitHubActionsApproval.guard(self, request)
+        client = self._live_authority_client()
+        if client is None:
+            return GitHubActionsApproval.guard(self, request)
+        self._match(request)
+        if request.digest() not in self._verified_consumptions:
+            _deny('Mutation requires consumed grant')
+        marker = self._ledger_marker(request)
+        path = '/repos/' + self.policy.ledger_repository + '/git/ref/' + marker
+        queries = self._authority_queries() + (('consumed-ledger', path),)
+        values = self._check_authority_reads(lambda: client.fetch_authority_reads(queries),
+                                             tuple(role for role, _ in queries))
+        self._match(request)
+        if values is None:
+            _deny('Invalid GitHub authority batch')
+        self._verify_consumed_marker(request, marker, values['consumed-ledger'])
 
 
 @dataclass(frozen=True, kw_only=True)

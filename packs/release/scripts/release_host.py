@@ -246,6 +246,9 @@ class GitHubActionsApproval:
         return result
 
     def _check_authority(self):
+        self._check_authority_reads(self._prefetch_authority)
+
+    def _check_authority_reads(self, prefetch, roles=_AUTHORITY_ROLES):
         policy = self.policy
         claims = self.verifier(self.token)
         if not isinstance(claims, dict):
@@ -265,9 +268,9 @@ class GitHubActionsApproval:
         mismatches = tuple(key for key, value in expected.items() if claims.get(key) != value)
         if mismatches:
             _deny('OIDC workflow identity does not match trusted policy', mismatch_fields=mismatches)
-        prefetched = self._prefetch_authority()
+        prefetched = prefetch()
         if prefetched is not None:
-            if type(prefetched) is not dict or set(prefetched) != set(_AUTHORITY_ROLES):
+            if type(prefetched) is not dict or set(prefetched) != set(roles):
                 _deny('Invalid GitHub authority batch')
             try:
                 # Own one JSON snapshot for this check only; never retain client
@@ -276,7 +279,7 @@ class GitHubActionsApproval:
             except (TypeError, ValueError, OverflowError):
                 _deny('Invalid GitHub authority batch')
             if any(type(prefetched[role]) is not (list if role == 'approvals' else dict)
-                   for role in _AUTHORITY_ROLES):
+                   for role in roles):
                 _deny('Invalid GitHub authority batch')
         def read(role, path):
             return self._get(path) if prefetched is None else prefetched[role]
@@ -327,6 +330,7 @@ class GitHubActionsApproval:
         self._expires = min(claims['exp'], bundle_expiry)
         if time.time() >= self._expires:
             _deny('Authorization expired during authority verification')
+        return prefetched
 
     def _verify_subject(self, claims, repository, settings=_NOT_PREFETCHED):
         # Repository API settings select the exact format. Neither a token's
@@ -442,6 +446,9 @@ class GitHubActionsApproval:
             _deny('Mutation requires consumed grant')
         marker = self._ledger_marker(request)
         value = self._get('/repos/' + self.policy.ledger_repository + '/git/ref/' + marker)
+        self._verify_consumed_marker(request, marker, value)
+
+    def _verify_consumed_marker(self, request, marker, value):
         if value.get('ref') != 'refs/' + marker or value.get('object', {}).get('sha') != self.policy.ledger_sha:
             _deny('Durable grant ledger changed')
         if time.time() >= self._grant_expiry(request):
