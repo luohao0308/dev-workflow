@@ -113,6 +113,10 @@ class OperationWitnessStoreV3(ComposeWitnessStore):
     the event. Only records with hasExternalMaterial preserve those original bytes;
     a generic event alone does not reconstruct a FileWriterGate sealed envelope.
     """
+    def __init__(self, root, *, key, create_lock=True):
+        super().__init__(root, key=key, create_lock=create_lock)
+        self._verified_bytes = None
+
     def _seal(self, state):
         return canonical({'state': state, 'hmac': hmac.new(self._key, DOMAIN + canonical(state), hashlib.sha256).hexdigest()})
 
@@ -124,6 +128,11 @@ class OperationWitnessStoreV3(ComposeWitnessStore):
                 raw = stream.read(MAX_BYTES + 1)
         finally:
             os.close(fd)
+        # Reopen and check the file on every read. Only an exact match with the
+        # last authenticated bytes can reuse validation, and callers always
+        # get a fresh object so unpersisted mutations cannot affect later reads.
+        if raw == self._verified_bytes:
+            return json.loads(raw)['state']
         if len(raw) > MAX_BYTES:
             fail()
         value = json.loads(raw, object_pairs_hook=pairs)
@@ -170,6 +179,7 @@ class OperationWitnessStoreV3(ComposeWitnessStore):
                 total += 1
         if total > MAX_EVENTS:
             fail()
+        self._verified_bytes = raw
         return state
 
     @staticmethod

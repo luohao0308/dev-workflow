@@ -104,6 +104,26 @@ class OperationWitnessV3Tests(unittest.TestCase):
         with self.assertRaises(ValueError): self.append('open')
         with self.assertRaises(ValueError): self.store.chain_status(dict(CHILD, scopeHash='8' * 64))
 
+    def test_repeat_read_authenticates_changed_bytes_and_sees_other_writer(self):
+        self.append('open')
+        self.assertEqual(self.store.read(BINDING)['phase'], 'open')
+        state = self.root / 'state.json'
+        original = state.read_bytes()
+        metadata = state.stat()
+        offset = original.index(b'"hmac":"') + len(b'"hmac":"')
+        replacement = b'1' if original[offset:offset + 1] == b'0' else b'0'
+        state.write_bytes(original[:offset] + replacement + original[offset + 1:])
+        os.utime(state, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        with self.assertRaises(ValueError):
+            self.store.read(BINDING)
+        state.write_bytes(original)
+        rpc = dict(expected_seq=1, expected_head=self.view['head'], boot_nonce='9' * 64,
+                   rpc_nonce='8' * 64)
+        event = dict(binding=BINDING, sequence=2, previousHead=self.view['head'],
+                     kind='prepared', data={'attemptRef': ATTEMPT})
+        self.open().append_event(BINDING, event=event, **rpc)
+        self.assertEqual(self.store.read(BINDING)['phase'], 'prepared')
+
     def test_successor_cas_concurrency_has_one_winner(self):
         self.close_operation(); second = self.open()
         def run(store):
