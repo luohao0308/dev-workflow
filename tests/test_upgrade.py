@@ -32,7 +32,7 @@ class UpgradeTests(unittest.TestCase):
         cls.seed_root = Path(cls.seed_temp.name).resolve()
         cls.baseline = cls.seed_root / 'baseline'
         cls.baseline.mkdir()
-        for directory in ('core', 'packs', 'scripts'):
+        for directory in ('core', 'packs', 'scripts', 'src'):
             shutil.copytree(ROOT / directory, cls.baseline / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         (cls.baseline / 'VERSION').write_text('0.8.0\n')

@@ -12,7 +12,7 @@
 2. 用户指定版本时使用对应 tag；未指定时使用最新稳定 Release，没有 Release 时使用最新的非预发布 SemVer tag。只有用户明确要求测试开发版时才使用 `main`。
 3. 将分发仓库克隆到目标项目之外的临时目录，判断当前系统后选择 PowerShell 或 Bash 安装器。
 4. 先执行 dry-run，确认不会覆盖已有文件；再根据项目适用性选择流程包。用户要求完整流程时安装全部流程包。
-5. 安装后读取目标项目中的 `AGENTS.md` 和 `docs/WORKFLOW-ADOPTION.md`，完成只读项目画像、既有文档映射和项目专属规则初始化。
+5. 安装后优先运行 `python3 scripts/workflow_assist.py discover --repo . --apply` 自动扫描语言栈、模块、命令和契约生成初稿，再读取目标项目中的 `AGENTS.md` 和 `docs/WORKFLOW-ADOPTION.md` 补充业务规则与既有文档映射；按需运行 `python3 scripts/workflow_assist.py hooks install --repo .` 开启本地 Git/客户端防呆门禁。
 6. 将已验证事实写入目标项目，保持 Unknown 明确，不复制来源项目的技术栈、业务规则、凭据或敏感信息。
 7. 同步 `WORKFLOW-ADOPTION.md` 与 `.dev-workflow/manifest.json` 的接入状态，最后运行严格审计；只有审计退出码为 `0` 才标记接入完成。
 8. 除非用户明确要求，不自动 commit、push、发布或删除临时目录之外的项目内容。
@@ -27,40 +27,38 @@
 
 裸链接本身可能表示阅读、评审或安装；“接入当前项目”用于明确授权目标。首次接入完成后，后续正常对话直接沿用目标项目中的 `AGENTS.md`，不再需要重复运行安装器。
 
-已纳入 Git 跟踪的 `AGENTS.md` 在接入后可能包含新增的受管规则。先核对 `git diff -- AGENTS.md` 和接入审计，再决定团队如何共享这部分内容。
+## 日常怎么用？（纯对话驱动，无需手动敲命令）
 
-### 日常提示词
+接入完成后，你**完全不需要背诵或手敲下面任何脚本命令**——目标项目自带的 `AGENTS.md` 已内置**自然语言意图路由表**，你只需在聊天框里像平时说话一样告诉 AI，AI 就会自动在后台调用对应工具并用大白话向你汇报：
 
-按需复制到项目对话，使用项目现有命令、任务记录和权限设置。
-
-- **接手任务**　继续任务 `<任务 ID>`。从任务板找对应交接，核对仍有效的验证结果，从记录的下一步开始。
-- **修复重复问题**　复现 `<现象>`，先检索相关经验。补能稳定复现的回归检查，再修复并记录结果。
-- **交付前检查**　核对 `<任务或版本>` 的验收标准、当前代码的检查结果和还需人工完成的步骤，给出证据和下一步。
+- **“帮我体检一下项目 / 看看文档是不是太长太乱了”** → AI 自动检查配置、分支差异、文档 Token 肥胖度与过期上下文。
+- **“这个功能做完了，帮我收个尾，顺便把旧任务归档一下”** → AI 自动更新状态，并将已勾选完成的旧任务收进 `docs/archive/` 档案室。
+- **“给这个项目把自动防呆门禁装上（或同步给 Claude / Cursor）”** → AI 自动装好 Git `pre-push` 及对应编辑器的高危操作拦截器。
+- **“我新加了模块，帮我更新一下项目画像说明书”** → AI 自动 1 秒扫描最新目录与命令并更新画像。
+- **“准备发个新版本 / 准备上线部署”** → AI 自动生成离线计划并列出待确认的官方标准命令，等你点头批准后再执行。
 
 ## 分发仓库结构
 
 ```text
 dev-workflow/
-├── core/                  # 每个项目都适用的协作与知识治理核心
-├── packs/                 # 按项目选择安装的流程包
+├── pyproject.toml         # 标准 PEP 621 包定义（运行时零第三方依赖）
+├── src/dev_workflow/      # 统一跨平台核心引擎（安装/审计/画像/门禁/预算/MCP）
+├── core/                  # 每个项目都适用的协作与知识治理核心 overlay
+├── packs/                 # 按项目选择安装的流程包 overlay（共 11 个）
+│   ├── api-governance/
 │   ├── architecture/
-│   ├── design/
-│   ├── delivery/
+│   ├── containers/
 │   ├── contracts/
+│   ├── delivery/
+│   ├── delivery-cicd/
+│   ├── deployment/
+│   ├── design/
+│   ├── feature-catalog/
 │   ├── operations/
-│   └── feature-catalog/   # 功能清单 Schema、模板、说明和标准库工具
-├── VERSION                # 分发仓库版本
-├── scripts/               # 安装、卸载和接入审计工具，不进入目标项目
-│   ├── install.ps1
-│   ├── install.sh
-│   ├── uninstall.ps1
-│   ├── uninstall.sh
-│   ├── audit.ps1
-│   └── audit.sh
-└── tests/                 # 单元测试与 PowerShell/Bash 端到端脚本测试
-    ├── test_feature_catalog.py
-    ├── integration.ps1
-    └── integration.sh
+│   └── release/
+├── extensions/skills/     # 可选独立安装的 5 个工作流 Skills
+├── scripts/               # 跨平台薄包装入口（install/audit/uninstall/upgrade/workflow.py）
+└── tests/                 # 快速密封单元测试与 Bash/PowerShell 端到端集成测试
 ```
 
 `core/` 和每个 `packs/<name>/` 都是目标项目根目录的 overlay：目录中的相对路径就是安装后的相对路径。
@@ -70,7 +68,7 @@ dev-workflow/
 Core 提供：
 
 - `AGENTS.md`：自动协作规则、首次项目扫描、规则分层、任务推进、安全和完成标准；
-- [大型计划拆分确认门](core/AGENTS.md#大型计划拆分与确认门)：需要用户决定实质取舍或确认高风险边界时，先列出可独立验收的切片；
+- 大型计划拆分确认门：在跨模块或高风险计划实施前，先列出 `2-6` 个切片并等待用户确认；
 - `docs/README.md`：文档导航与权威边界；
 - `docs/TASKS.md`：唯一任务状态源；
 - `docs/WORKING-CONTEXT.md`：当前主任务短期记忆；
@@ -102,31 +100,45 @@ Property、E2E、对抗性验证、回滚演练和人工确认按风险触发；
 | `architecture` | 系统架构、模块边界、ADR 模板 | 多模块、Monorepo、多仓库、长期维护项目 |
 | `design` | 根 `DESIGN.md`、设计索引与完整设计模板 | 新功能、产品/UI、复杂技术方案 |
 | `delivery` | 开发命令、Worktree 决策与只读生命周期报告、Git 内容门禁、测试、计划、并行上下文、工作日志，以及大型计划拆分确认门 | 需要可重复的开发、验证和 Git 交付流程 |
+| `delivery-cicd` | CI/CD 流水线门禁、可复现构建与环境提升规范 | 使用 GitHub Actions、GitLab CI、Jenkins 等流水线的项目 |
 | `contracts` | API/事件/Schema 契约、变更和迁移模板 | 对外接口、事件、数据库或文件格式项目 |
-| `operations` | 发布、Preflight、观测、回滚和 Runbook 模板 | 有测试、预发布或生产环境的项目 |
+| `api-governance` | REST/OpenAPI、GraphQL、gRPC、WebSocket/SSE 契约兼容性规则 | 包含对外或跨服务接口的项目 |
+| `containers` | OCI/Docker 镜像不可变性、最小权限与 Compose 编排治理规范 | 容器化构建与本地/服务器编排项目 |
+| `operations` | 发布、Preflight、观测、回滚和共享 Runbook 模板 | 有测试、预发布或生产环境的项目 |
 | `feature-catalog` | 功能层级/状态/成熟度 Schema、初始化模板、生成/查询/校验工具 | 功能较多、需要 AI 排查、成熟度治理或发布证据追踪的项目 |
-| `deployment` | 离线计划、可信采集/授权 SDK 与固定 Docker API 单组件替换后端 | 按环境审核部署/回滚；真实执行仅限已配置的可信宿主，非生产就绪 |
-| `release` | 可选版本策略、发布准备、执行计划、GitHub Tag / Release provider 与受信 Actions 宿主 | 需要按 SHA 或 SemVer 发布的项目；本地 CLI 仅准备，真实执行需配置独立可信宿主 |
+| `deployment` | 离线部署与回滚计划工具（`deployment_prepare.py`）及主流标准 CLI 门禁规范 | 按环境审核部署/回滚快照的项目 |
+| `release` | 可选版本策略与离线发布准备工具（`release_prepare.py`）及标准发布 CLI 门禁规范 | 需要按 SHA 或 SemVer 受控发布的项目 |
 
-开发分支的单服务 Compose V3 跨 Mac 进程恢复已在 `0c4b340` 完成真实隔离验收。原进程退出后，新进程通过独立恢复审批完成四笔恢复写入、健康检查、见证闭合和清理。支持范围与验收来源见[恢复计划](docs/plans/compose-mac-restart-2026-11-02.md)和[真实证据](docs/validation/SCENE-FULL-RECOVERY-REAL-2026-11-09.json)。普通项目 CLI 的执行可用性与生产就绪状态仍需按受信宿主和项目分别判断。
-
-通用批次 SDK 的受信宿主可提供按服务的 readiness 回调，并在完整回执表就绪后执行终态双采样。独立批次检查点材料支持任意已闭合未完成前缀的只读重认证，再由原认证 CAS 和恢复准备器生成新请求。双服务部署与新授权回滚、九个写入切点的本地组合验证，以及多代恢复范围见[批次恢复计划](docs/plans/compose-batch-recovery-2026-11.md)。
-
-通用历史与恢复准备器可显式选择 `ancestry_profile='bounded-recovery-v1'`，在最多八代的祖先链上以新请求接续已闭合的恢复前缀，并在 successor CAS 前核验全链容量。该模式已通过单服务和双服务多代本地执行测试，受管 scene 和完整进程崩溃接管继续单独实现和验收。
-
-独立多代材料 reader 可在新进程重建并重新认证整条祖先链，随后使用原认证 CAS 准备新请求。本地测试覆盖三代双服务、回滚基线，以及检查点发布进程被 SIGKILL 后的新 consumer 冷读；完整 coordinator 和 scene-owner 的崩溃接管按[批次恢复计划](docs/plans/compose-batch-recovery-2026-11.md)继续推进。
-
-受信宿主可用 `ColdRecoveryHostV3` 接通冷材料、新审批消费、writer 停止检查、见证 CAS 和剩余写入。新进程完成双服务多代恢复的 SDK 组合用例已通过，原生 MainPID 登记与原 writer 停止冷读已通过 Linux 隔离诊断；固定诊断 loader 的归档加载与源码保管也已通过正常停止和 SIGKILL 验收（[记录](docs/plans/compose-native-source-2026-11.md)）；具体接口和现场验收边界见[冷恢复 SDK 执行](docs/plans/compose-batch-recovery-2026-11.md#冷恢复-sdk-执行)。
-
-多数流程包只包含普通 Markdown 文件。Core 自带零第三方依赖的 `scripts/delivery_guard.py`，`feature-catalog` 另带一个 Python 3 脚本；它们都不会安装解释器、依赖包、后台进程或常驻服务。不启用 `feature-catalog` 时，其余行为保持不变。
+多数流程包只包含普通 Markdown 文件。Core 与可选包工具均仅使用 Python 3.10+ 标准库，不会安装解释器、第三方依赖、后台进程或向目标项目注入私有宿主代码。
 
 Delivery 的本地 Agent 临时分支可以使用 `codex/*`，但这类分支禁止 push 到远端，也不能作为线上 PR 的 source branch。线上交付必须切换到项目约定的 `feat/*`、`fix/*`、`docs/*`、`chore/*` 等合规命名。
 
 纯本机记忆、临时上下文、部署流水和只读检查不创建分支或 worktree。团队共享文档按是否需要独立提交/评审决定分支；worktree 仅用于并行任务或目录/运行时隔离。没有共享交付价值的本任务临时分支可在确认无用户改动、未保存文件或需保留提交后清理。
 
+## 统一 CLI：自动画像、多工具电子门禁、文档防肥胖与 MCP
+
+除传统脚本入口外，分发仓库提供统一 CLI 总入口 `python3 scripts/workflow.py`（或通过 `pip install -e .` 安装 `dev-workflow` 命令）：
+
+```bash
+# 1. 新项目 1 秒静态扫描填表（自动识别语言栈、Monorepo、命令、契约，生成配置与画像草稿）
+python3 scripts/workflow.py discover --repo /path/to/project
+python3 scripts/workflow.py discover --repo /path/to/project --apply
+
+# 2. 多工具自动门禁（支持 git pre-push、Claude Code PreToolUse/SessionStart、Cursor、Copilot）
+python3 scripts/workflow.py hooks install --repo /path/to/project --targets git,claude,cursor,copilot
+python3 scripts/workflow.py hooks check-command --repo /path/to/project --command "git push --force origin main"
+
+# 3. 文档“防肥胖”预算检查、死链扫描与已完成任务一键归档
+python3 scripts/workflow.py budget check --repo /path/to/project
+python3 scripts/workflow.py budget archive-tasks --repo /path/to/project
+
+# 4. 启动零依赖本地 stdio MCP Server（供支持 MCP 的 IDE/Agent 直接结构化调用）
+python3 scripts/workflow.py mcp --repo /path/to/project
+```
+
 ## 项目体检、配置与可选 Skill
 
-Core 增加两个 Python 3.10+ 标准库入口，不依赖 Skill 或常驻进程：
+Core 提供两个目标项目内标准库入口，不依赖 Skill 或常驻进程：
 
 ```bash
 # 安装 Core 后，在目标项目中只读检查；不执行项目命令或访问远端/生产。
@@ -136,7 +148,7 @@ python3 scripts/workflow_config.py adopt --repo . --create --dry-run
 python3 scripts/workflow_config.py adopt --repo . --create
 ```
 
-`workflow.config.json` 保存项目能力、命令工作目录、文档映射和可选扩展。采用后它是能力权威，manifest 保存本机兼容快照；未采用的旧项目继续使用 manifest。配置无效或采用后文件失踪时拒绝回退；修改后使用 `sync`，撤回使用 `withdraw`，均支持 dry-run。详情见 [项目配置](core/docs/WORKFLOW-CONFIGURATION.md)。体检可发现已安装未启用、已知规则冲突和本机 Git 基线差异；开放文本的语义冲突仍需 AI 根据证据判断。
+`workflow.config.json` 保存项目能力、命令工作目录、文档映射和可选扩展。采用后它是能力权威，manifest 保存本机兼容快照；未采用的旧项目继续使用 manifest。配置无效或采用后文件失踪时拒绝回退；修改后使用 `sync`，撤回使用 `withdraw`，均支持 dry-run。详情见 [项目配置](core/docs/WORKFLOW-CONFIGURATION.md)。
 
 五个 Skill 独立分发，`--all-packs` 不会安装它们。在 **dev-workflow 分发目录**显式执行：
 
@@ -150,66 +162,48 @@ python3 scripts/manage_skills.py uninstall --target /path/to/project \
   --skills workflow-doctor workflow-closeout workflow-release workflow-upgrade workflow-deploy --dry-run
 ```
 
-默认项目级安装到 `.agents/skills/`；只有显式 `--scope user` 才写用户级 `~/.agents/skills/`，也可用 `--skills-dir` 指定隔离目标。同名文件夹不覆盖。路径按 [OpenAI 官方本地 Skill 发现规则](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills) 选择；其他客户端可使用自己的入口或直接运行脚本。安装 Skill 不授予任何远端权限。
+默认项目级安装到 `.agents/skills/`；只有显式 `--scope user` 才写用户级 `~/.agents/skills/`，也可用 `--skills-dir` 指定隔离目标。同名文件夹不覆盖。安装 Skill 不授予任何远端权限。
 
 | Skill | 结果 |
 |---|---|
 | `workflow-doctor` | 只读检查，解释冲突、能力缺口与未核实项 |
 | `workflow-closeout` | 当前任务收尾，保留人工验收、外部阻塞和未完成阶段，定向维护已有知识 |
-| `workflow-release` | 发布计划、说明草稿及可信宿主审核指引；本地不创建 tag / Release，真实执行由已配置的宿主完成 |
+| `workflow-release` | 离线发布计划、说明草稿与官方标准 CLI（`git tag` / `gh` / `glab`）门禁指引 |
 | `workflow-upgrade` | 审阅升级计划、保留定制、按事务回退及显式移交文档归属 |
-| `workflow-deploy` | 离线计划与快照比较；实际可信执行 profile 已配置时路由 SDK 单组件部署/回滚，健康与冒烟仍未知 |
+| `workflow-deploy` | 离线部署/回滚计划、快照比较与官方标准 CLI（`docker compose` / `kubectl` / `helm`）门禁指引 |
 
-安装 `release` 包后，显式在项目配置启用 `release` 并声明 `extensions.release`。策略支持 `none`、`commit-sha`、`semver-tag`；普通 push 不要求 tag：
+### 受控发布与部署（轻量标准 CLI 门禁）
+
+安装 `release` 包并在 `workflow.config.json` 启用 `release` 后，可离线准备发布计划：
 
 ```bash
-python3 scripts/release_prepare.py --repo . --json
-# 仅 semver-tag 策略需要指定版本。
-python3 scripts/release_prepare.py --repo . --version 1.0.0 --json
-# 显式保存新计划，不覆盖；后续可只读检查计划是否已失效。
 python3 scripts/release_prepare.py --repo . --version 1.0.0 --output .dev-workflow/releases/v1.0.0.json
 python3 scripts/release_prepare.py --repo . --check-plan .dev-workflow/releases/v1.0.0.json
 ```
 
-配置格式、独立组件来源及记录契约见 [release 包](packs/release/docs/release/README.md)。CI、镜像、部署和线上验证分别保持 `unknown`，不会从本地准备推导远端成功。项目配置和本机发布记录都是项目数据，卸载不会删除。
-
-发布模块提供 Python 3.10+ 执行 SDK、真实 GitHub.com Tag / Release provider 和受信 GitHub Actions 宿主。项目本地的 `release_execute.py execute` 仍在任何仓库读取、网络访问或变更前拒绝；安装包、配置、普通 push 权限和本地授权 JSON 均不能放行。可只读查看本地可用性，或从准备记录生成执行计划：
+安装 `deployment` 包并启用对应 `deployment:*` 能力后，可基于显式目标清单与当前快照生成部署及回滚计划：
 
 ```bash
-python3 scripts/release_execute.py status
-python3 scripts/release_execute.py plan --repo . --preparation .dev-workflow/releases/v1.0.0.json
-```
-
-`status` 返回的 `executionAvailable: false` 描述本地 CLI，不表示没有真实 provider。真实执行须在固定可信代码的独立 Actions 宿主中，核验签名 OIDC、准确操作集合的人工环境审批，并先向目标项目之外的账本原子登记一次性消耗；失败或结果未知均不退还次数。远端 tag 只为目标仓库已有的 commit 创建不存在的 lightweight ref，不推送分支或上传对象；Release 不隐式改变 latest。宿主配置、审核流程和限制见 [执行集成契约](packs/release/docs/release/EXECUTION.md)。真实端到端验收必须另有独立测试仓库的实际执行证据，不能由单元测试推导；不包含包/镜像发布或部署。规则升级使用下述显式计划机制。
-
-安装 `deployment` 包后，在已采用的项目配置中启用对应 `deployment:*` 能力并声明 `extensions.deployment`。使用显式目标清单和当前快照生成部署及回滚计划；缺少基线时返回阻塞草稿，不从仓库 HEAD 猜测线上版本：
-
-```bash
-python3 scripts/deployment_prepare.py status
 python3 scripts/deployment_prepare.py plan --repo . --environment production \
   --target-manifest target.json --current-snapshot current.json \
   --conditions conditions.json --output .dev-workflow/releases/deployments/plan.json
 python3 scripts/deployment_prepare.py check-plan --repo . --plan .dev-workflow/releases/deployments/plan.json
-python3 scripts/deployment_prepare.py compare --repo . --plan .dev-workflow/releases/deployments/plan.json \
-  --observed-snapshot observed.json --direction deploy
 ```
 
-全部命令返回 JSON，无需 `--json`。计划只读取本机声明和证据，只有显式 `--output` 写计划文件；不执行声明命令、不连接服务器。`executionAvailable` 和 `productionReady` 始终为 `false`，快照匹配不证明实际部署或健康成功。完整配置、输入与比较边界见 [部署计划](packs/deployment/docs/operations/DEPLOYMENT-PLANNING.md)。
+真实发布或部署不重复发明底层传输协议，而是通过 `guard-exec` 安全包装器核验计划 SHA-256、干净 Git 状态、不可变产物引用（禁止 `:latest` 与 `--force`）以及**用户签发的一次性授权票据**，原子核销后再调用官方标准 CLI（`git tag`、`gh release`、`glab release`、`docker compose`、`kubectl`、`helm`）：
 
-P1-1/P1-2 提供可信采集/授权 SDK 与独立 GitHub Actions 授权宿主；P1-3 增加首个固定 Docker API 后端，每次仅替换一个选中组件，其余组件实例保持不变。镜像须预加载、不可变且为 Linux，受信 recipe 经实测核验；执行顺序为创建停止态新容器、停止旧容器、删除旧容器、启动新容器。宿主须配置独立写入 TLS 身份、服务端路由权限及精确执行策略绑定；旧 auth-only permit 即使已 claim 也不能执行。安装后的 deployment 包不依赖 release 包，本地 CLI 不加载宿主、插件或环境凭据。
+```bash
+# 默认仅预览验证后的官方命令（executionAvailable=false，不执行任何变更）
+python3 scripts/workflow.py guard-exec --repo /path/to/project \
+  --adapter docker-compose --plan .dev-workflow/releases/deployments/plan.json
 
-实际宿主后端结果可为 `executionAvailable: true`、`executed-verified`，但 `productionReady: false`，未配置可选探针时健康/冒烟为 `unknown`；P1-4 可验证固定健康和业务响应，失败报告 `executed-unhealthy`，不会自动回滚。回滚用新鲜现场、新请求/授权和同一 collector 保留的较早证明重建旧镜像/规格，不保留旧容器及其日志/实例 ID，不倒用旧 permit。进程内授权不能从 JSON 恢复。P1-5 可用宿主私有签名存储保留历史，并在网关证明旧写入已结束后，通过新的独立授权恢复受支持的中断状态。固定可信源码、采集和授权边界见 [运行时采集与授权](packs/deployment/docs/operations/DEPLOYMENT-RUNTIME.md)，执行 API、失败停止及限制见 [部署执行](packs/deployment/docs/operations/DEPLOYMENT-EXECUTION.md)。真实 Docker/GitHub 验收须另附独立证据。可选能力的配置及限制见 [健康验收](packs/deployment/docs/operations/DEPLOYMENT-VERIFICATION.md) 和 [持久化／恢复](packs/deployment/docs/operations/DEPLOYMENT-RECOVERY.md)。
-
-可信宿主可使用分发侧 [配置模板与只读 doctor](packs/deployment/docs/operations/DEPLOYMENT-HOST.md) 检查源码固定、私有输入、TLS、真实运行状态和 GitHub 审批配置。默认离线，只有显式 `--online` 执行固定只读查询；检查通过不授予部署权限。
-
-```sh
-python3 -I /trusted/dev-workflow/scripts/deployment_host_doctor.py --config /private/host.json --json
-python3 -I /trusted/dev-workflow/scripts/deployment_host_doctor.py --config /private/host.json --online --json
+# 凭一次性用户审批票据执行并记录回执
+python3 scripts/workflow.py guard-exec --repo /path/to/project \
+  --adapter docker-compose --plan .dev-workflow/releases/deployments/plan.json \
+  --execute --approval .dev-workflow/approvals/ticket.json
 ```
 
-[历史备份、恢复与离线密钥轮换](packs/deployment/docs/operations/DEPLOYMENT-MAINTENANCE.md) 由独立可信分发运行。历史归档不包含密钥或执行权限；恢复到新的私有存储后仍需新鲜运行状态和独立授权。健康宿主轮换先封闭旧网关，再退役旧存储，精确事务可在受支持的中断状态继续；未知写入、未完成日志或源数据漂移保持阻塞。上述宿主入口不会随 deployment 包安装到候选项目。
-
-P2 的[限定画像与验收契约](packs/deployment/docs/operations/DEPLOYMENT-ACCEPTANCE.md)只记录一个 Linux Docker 无状态组件在指定目标和环境的证据，不授予执行权限；示例中的策略摘要与回滚引用均为占位值。
+配置格式与边界详见 [release 包](packs/release/docs/release/README.md)、[部署计划](packs/deployment/docs/operations/DEPLOYMENT-PLANNING.md) 与 [部署治理](packs/deployment/docs/operations/DEPLOYMENT-GOVERNANCE.md)。
 
 
 ## 安装

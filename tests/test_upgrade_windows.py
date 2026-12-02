@@ -52,7 +52,7 @@ class WindowsUpgradeTests(unittest.TestCase):
         seed = Path(cls.seed_temp.name).resolve()
         cls.baseline = seed / 'baseline'
         cls.baseline.mkdir()
-        for directory in ('core', 'packs', 'scripts'):
+        for directory in ('core', 'packs', 'scripts', 'src'):
             shutil.copytree(ROOT / directory, cls.baseline / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         write_utf8(cls.baseline / 'VERSION', '0.8.0\n')

@@ -5,8 +5,10 @@ description: Inspect a project's dev-workflow installation, capability configura
 
 # Project workflow health
 
-Run from the target project root: `python3 scripts/workflow_check.py --repo . --json`.
-If the tool is absent, report the missing Core installation; do not fetch or install it silently. A project can also use the tool directly without this Skill.
+Run from the target project root:
+1. `python3 scripts/workflow_check.py --repo . --json`
+2. `python3 scripts/workflow_assist.py budget --repo . --json` (when installed, to inspect AI context token/line budgets, completed task pileups, and expired working context).
+If the Core tool is absent, report the missing Core installation; do not fetch or install it silently. A project can also use the tools directly through natural-language requests without this Skill.
 
 Interpret findings against the user's task and project rules. Read only the mapped rules, current task and specific conflicting passages needed to explain a finding. For capability configuration consult `python3 scripts/workflow_config.py --help`; do not adopt, enable or synchronize configuration during a health check.
 

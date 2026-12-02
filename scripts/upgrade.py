@@ -20,8 +20,13 @@ import uuid
 
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SOURCE / 'core/scripts'))
-from workflow_lock import LifecycleLock, linked, process_alive, pending_upgrades as pending
+if (SOURCE / 'src/dev_workflow').is_dir():
+    if str(SOURCE / 'src') not in sys.path:
+        sys.path.insert(0, str(SOURCE / 'src'))
+    from dev_workflow.lock import LifecycleLock, linked, pending_upgrades as pending, process_alive
+else:
+    sys.path.insert(0, str(SOURCE / 'core/scripts'))
+    from workflow_lock import LifecycleLock, linked, pending_upgrades as pending, process_alive
 
 MANIFEST = '.dev-workflow/manifest.json'
 START = b'<!-- AI-WORKFLOW:CORE:START -->'
@@ -546,7 +551,7 @@ def transact(root: Path, manifest: dict, payloads: dict[str, bytes], operation: 
                 relative_path = ('core/' if owner == 'core' else 'packs/' + owner + '/') + name
                 write_bytes(path_at(directory / 'baseline', relative_path), data)
         for item in items:
-            path = destination(root, item['path'], str(info[0]) if info else None)
+            path = info[0] if item['path'] == '@git-exclude' else path_at(root, item['path'])
             if digest(contents(path)) != item['beforeSha256']:
                 raise ValueError('File changed before replacement; transaction interrupted: ' + item['path'])
             if path.exists() and not same_mode(stat.S_IMODE(path.stat().st_mode), item['mode']):
