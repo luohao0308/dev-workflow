@@ -64,6 +64,7 @@ sys.exit(module.main())
 '''
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash fixtures run on Linux/macOS; Windows uses test_upgrade_windows.py')
 class UpgradeRecoveryTests(unittest.TestCase):
     # Reuse only fixture helpers. Inheriting UpgradeTests would rerun all 21 cases.
     @classmethod

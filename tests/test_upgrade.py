@@ -28,6 +28,8 @@ def write_json(path, value):
 class UpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if os.name == 'nt':
+            raise unittest.SkipTest('Bash fixtures run on Linux/macOS; Windows uses test_upgrade_windows.py')
         cls.seed_temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.seed_temp.cleanup)
         cls.seed_root = Path(cls.seed_temp.name).resolve()

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import unittest
 
@@ -27,6 +28,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash fixtures run on Linux/macOS; Windows uses test_upgrade_windows.py')
 class ReviewedUpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
