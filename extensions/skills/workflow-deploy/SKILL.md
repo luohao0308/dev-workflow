@@ -1,28 +1,20 @@
 ---
 name: workflow-deploy
-description: Prepare deployment and rollback plans, check drift, and compare supplied snapshots. When an actual trusted execution host is configured, route single-component Docker deployment, rollback or supported interruption recovery through its dedicated SDK; otherwise retain offline planning and report the integration gap.
+description: Prepare deployment and rollback plans, check drift, compare snapshots, and guard standard official CLI execution (`docker compose`, `kubectl`, `helm`) with single-use user approval tickets.
 ---
 
-# Deployment planning and trusted execution
+# Deployment planning and guarded standard CLI execution
 
-Read the project's adopted `workflow.config.json` and installed `docs/operations/DEPLOYMENT-PLANNING.md`. Use installed `scripts/deployment_prepare.py` for `status`, `plan`, `check-plan` and `compare` (JSON output). If the pack, adopted configuration, capability or inputs are missing, report the gap. Skill installation grants no authority and does not install the pack.
+Read the project's adopted `workflow.config.json` and installed `docs/operations/DEPLOYMENT-PLANNING.md` and `docs/operations/DEPLOYMENT-GOVERNANCE.md`. Use installed `scripts/deployment_prepare.py` for `status`, `plan`, `check-plan`, and `compare` (JSON output). If the pack, adopted configuration, capability, or inputs are missing, report the gap. Skill installation grants no authority and does not install the pack.
 
-Plan for the named environment and explicit target. Use current snapshots and conditions from supplied local evidence; write a plan only when local output is requested. Retain full source SHAs, immutable artifacts, configuration digests and migration versions, including unselected components. Missing, stale or mismatched state blocks usable rollback; do not substitute HEAD, target values or guessed evidence. Local hashes and timestamps do not prove provenance, live freshness or backup restoration. Check saved plans before reuse and re-plan after drift. A matching supplied snapshot alone leaves execution, health and smoke unknown. Planner comparison still checks the global version strictly, including business aliases.
+Plan for the named environment and explicit target. Retain full source SHAs, immutable artifacts (`@sha256:...` digests rather than `:latest`), configuration digests, and migration versions, including unselected components. Missing, stale, or mismatched state blocks usable rollback; do not substitute HEAD, target values, or guessed evidence.
 
-## Trusted host routing
+## Guarded execution over official tools
 
-For runtime collection or authorization, read installed `docs/operations/DEPLOYMENT-RUNTIME.md`. For actual deployment or rollback, also read `docs/operations/DEPLOYMENT-EXECUTION.md`. Use the SDK only through an actual trusted, configured execution profile loaded from fixed trusted source. SDK files, project configuration, approval JSON, push permission or a claimed auth-only permit do not establish that profile. If it is unavailable, return useful planning results and the precise integration gap.
+Never invent bespoke socket/SSH deployment scripts or run raw destructive commands directly. Preview the verified standard CLI command first via:
 
-Preserve the user's existing explicit authorization; do not ask again for the same scope. A new exact scope requires new approval. Host verification of signed OIDC, the exact bundle approval and one-use CAS consumption remains mandatory. Deployment and rollback require distinct fresh requests and grants. Bind the executor-issued intent through `Request.execution_json` and the host's exact `execution_policy_hash`; never dispatch an old auth-only permit, even after claim.
+```sh
+dev-workflow guard-exec --repo . --adapter docker-compose --plan .dev-workflow/releases/deployments/plan.json
+```
 
-The fixed `docker-container-replace-v1` backend replaces exactly one component using preloaded immutable Linux images and a trusted recipe: create a stopped candidate, stop the exact old ID, remove it without force/volume deletion, then start the exact new ID. Preserve unselected instances. Full specs and private Env stay inside the host; requests/audits carry digests, not raw configuration. Semantic recipe digests do not replace full raw-state drift hashes. Reader/writer TLS principals must be separate, with server-enforced route/resource permissions and certificate-hash scope binding.
-
-On SDK success, retain the returned collector-issued `observation` in the same trusted process and remove it from the result before JSON serialization; `runtimeObservation` is audit evidence only. Rollback needs a fresh complete current baseline, a new plan/intent/request/grant, and the same collector's older proof plus retained old image/spec. It recreates an instance, not old container IDs or logs. Exported JSON cannot recover capabilities. If a trusted HostStore is configured, it may issue HistoricalSnapshot from an authenticated retained record, bound to a fresh current collector baseline; use it only as rollback history, never as current observation. Read installed `docs/operations/DEPLOYMENT-RECOVERY.md` for this optional path.
-
-Stop on failure, unknown response or drift. Do not retry, clean up, automatically roll back, refund or resume from JSON. Incomplete intermediate state blocks normal rollback authorization. When the P1-5 host is configured, read `docs/operations/DEPLOYMENT-RECOVERY.md` and prepare a separate recovery request. It requires the original signed journal, authoritative gateway quiescence, fresh partial-state inspection, exact Core owner checks and a new recovery-domain grant. A deploy/rollback grant, dead PID, elapsed timeout or stable inventory alone cannot authorize recovery. Unknown upstream completion and unsupported states remain blocked.
-
-## Results and boundaries
-
-Report changed and retained components, rollback identity, blockers, evidence and actual command/SDK results. Offline CLI and authorization-only results have `executionAvailable: false`; the actual backend can report `executionAvailable: true` and `executed-verified`. Keep `productionReady: false`; health/smoke remain unknown without configured probes. For P1-4 read `docs/operations/DEPLOYMENT-VERIFICATION.md`: bind trusted image/spec/published-port probes before approval, report actual checks and `executed-unhealthy` on failed acceptance, and require a separate fresh rollback grant. Distinguish `declaredVersion` from `runtimeVersion`. Do not infer real GitHub proof from fixture `fakeTestApproval` smoke or claim tests have run without evidence.
-
-Do not execute project stage commands or fall back to host shell, SSH, Docker/Compose CLI, kubectl, cloud tools, plugins or environment credential discovery. This profile does not perform production acceptance, traffic switching, database operations, backup/restore, migrations or production readiness/traffic management. Optional P1-4 probes are fixed read-only GET checks, not general project commands. Unique resource names do not preserve service DNS or Compose names; actual static IPv4 port mappings are checked, while daemon network security remains outside the profile.
+Only when the user has reviewed the exact command and supplied an explicit single-use approval ticket (`approvedBy: "user"`), invoke `--execute --approval <ticket.json>`. Failed or interrupted executions consume the ticket without automatic retry; re-verify live health and create a fresh plan/ticket before retrying or rolling back.

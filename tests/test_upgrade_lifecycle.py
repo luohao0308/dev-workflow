@@ -21,6 +21,7 @@ def fingerprint(target):
     return {str(p.relative_to(target)): p.read_bytes() for p in target.rglob('*') if p.is_file()}
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash lifecycle suites run on Linux/macOS; Windows uses test_upgrade_windows.py and integration.ps1')
 class LifecycleLockTests(unittest.TestCase):
     def test_existing_owner_blocks_all_entrypoints_without_changes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -49,14 +50,15 @@ class LifecycleLockTests(unittest.TestCase):
             self.assertEqual(before, fingerprint(target))
 
     def test_new_pending_history_is_checked_after_lock_acquisition(self):
+        from unittest import mock
+        if str(ROOT / 'src') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'src'))
+        from dev_workflow import installer
+        from dev_workflow.errors import WorkflowError
+        from dev_workflow.lock import LifecycleLock
+
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            source = root / 'distribution'
-            source.mkdir()
-            for name in ('core', 'packs', 'scripts'):
-                shutil.copytree(ROOT / name, source / name,
-                                ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-            shutil.copy2(ROOT / 'VERSION', source / 'VERSION')
             for name in ('install', 'uninstall'):
                 with self.subTest(name=name):
                     target = root / name
@@ -64,25 +66,25 @@ class LifecycleLockTests(unittest.TestCase):
                     installed = run_script('install', target, '--non-interactive')
                     self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
                     before = fingerprint(target)
-                    script = source / 'scripts' / (name + '.sh')
-                    original = script.read_text(encoding='utf-8')
-                    injection = """  python3 - "$target_root" <<'HISTORY'
-import json, sys
-from pathlib import Path
-root = Path(sys.argv[1]).resolve()
-transaction = 'a' * 32
-journal = root / '.dev-workflow/upgrades' / transaction / 'journal.json'
-journal.parent.mkdir(parents=True)
-journal.write_text(json.dumps(dict(schemaVersion=1, target=str(root), transaction=transaction, status='interrupted')), encoding='utf-8')
-HISTORY
-"""
-                    marker = '  current_manifest_fingerprint="missing"'
-                    self.assertIn(marker, original)
-                    script.write_text(original.replace(marker, injection + marker, 1), encoding='utf-8')
-                    result = subprocess.run(['bash', str(script), '--target', str(target)],
-                                            capture_output=True, text=True, env=ENV)
-                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertIn('transaction', result.stdout + result.stderr)
+                    real_enter = LifecycleLock.__enter__
+
+                    def inject_after_lock(lock_self, target_dir=target, orig=real_enter):
+                        res = orig(lock_self)
+                        tx = 'a' * 32
+                        journal = target_dir / '.dev-workflow/upgrades' / tx / 'journal.json'
+                        journal.parent.mkdir(parents=True, exist_ok=True)
+                        journal.write_text(
+                            json.dumps(dict(schemaVersion=1, target=str(target_dir), transaction=tx, status='interrupted')),
+                            encoding='utf-8',
+                        )
+                        return res
+
+                    with mock.patch.object(LifecycleLock, '__enter__', inject_after_lock):
+                        with self.assertRaisesRegex(WorkflowError, 'transaction'):
+                            if name == 'install':
+                                installer.install_workflow(target=target, non_interactive=True, dist_root=ROOT)
+                            else:
+                                installer.uninstall_workflow(target=target, dist_root=ROOT)
                     after = {key: value for key, value in fingerprint(target).items()
                              if not key.startswith('.dev-workflow/upgrades/')}
                     self.assertEqual(before, after)
@@ -95,6 +97,7 @@ HISTORY
             self.assertFalse((target / '.dev-workflow').exists())
 
 
+@unittest.skipIf(os.name == 'nt', 'POSIX shebang interpreter shim runs on Linux/macOS')
 class AuditUpgradeStrictTests(unittest.TestCase):
     def test_audit_forwards_strict_only_when_requested(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -133,6 +136,7 @@ class AuditUpgradeStrictTests(unittest.TestCase):
                     log.unlink()
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash lifecycle suites run on Linux/macOS; Windows uses test_upgrade_windows.py and integration.ps1')
 class UpgradeLifecycleTests(unittest.TestCase):
     def assert_success(self, name, target, *args):
         result = run_script(name, target, *args)

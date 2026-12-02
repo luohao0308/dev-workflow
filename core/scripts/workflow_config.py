@@ -252,8 +252,8 @@ def main() -> int:
             raise ValueError('; '.join(e['message'] for e in errors))
         config = deepcopy(result['config'])
         manifest = deepcopy(result['manifest'])
-        enabled = [c.strip() for c in args.enable.split(',') if c.strip()]
-        disabled = [c.strip() for c in args.disable.split(',') if c.strip()]
+        enabled = [c.strip().lower() for c in args.enable.split(',') if c.strip()]
+        disabled = [c.strip().lower() for c in args.disable.split(',') if c.strip()]
         if any(c not in CAPABILITY_PACKS for c in enabled + disabled):
             raise ValueError('unknown capability ID')
         if args.action in ('installer-capabilities', 'installer-sync') and not (enabled or disabled) and any(item['code'] == 'config.drift' for item in result['warnings']):

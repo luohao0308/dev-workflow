@@ -52,7 +52,7 @@ class WindowsUpgradeTests(unittest.TestCase):
         seed = Path(cls.seed_temp.name).resolve()
         cls.baseline = seed / 'baseline'
         cls.baseline.mkdir()
-        for directory in ('core', 'packs', 'scripts'):
+        for directory in ('core', 'packs', 'scripts', 'src'):
             shutil.copytree(ROOT / directory, cls.baseline / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         write_utf8(cls.baseline / 'VERSION', '0.8.0\n')
@@ -258,6 +258,8 @@ class WindowsUpgradeTests(unittest.TestCase):
         write_utf8(self.source / 'VERSION', '0.8.0\n')
         transaction = 'a' * 32
         relative = '.dev-workflow/upgrades/' + transaction + '/journal.json'
+        engine = self.source / 'src/dev_workflow/installer.py'
+        original_engine = engine.read_text(encoding='utf-8')
         for name in ('install', 'uninstall'):
             with self.subTest(entrypoint=name):
                 self.target = self.root / ('race-project-' + name)
@@ -269,19 +271,18 @@ class WindowsUpgradeTests(unittest.TestCase):
                 journal = {'schemaVersion': 1, 'target': str(self.target),
                            'transaction': transaction, 'status': 'prepared', 'items': []}
                 journal_text = json.dumps(journal, ensure_ascii=False) + '\n'
-                # Inject into the copied distribution only: preflight has completed
-                # and owner.json is held, but the current-history check has not run.
-                script = self.source / 'scripts' / (name + '.ps1')
-                content = script.read_text(encoding='utf-8')
-                anchor = '        $currentFingerprint = '
-                self.assertEqual(content.count(anchor), 1)
+                # Inject into the copied distribution engine only: preflight has completed
+                # and owner.json is held, but the post-lock history check has not run.
+                anchor = f'with LifecycleLock(target_root, "{name}"):\n'
+                self.assertEqual(original_engine.count(anchor), 1)
+                indent = '            ' if name == 'install' else '        '
                 injection = (
-                    "        $raceJournal = Join-Path $targetRoot '" + relative + "'\n"
-                    "        [IO.Directory]::CreateDirectory((Split-Path -Parent $raceJournal)) | Out-Null\n"
-                    "        [IO.File]::WriteAllText($raceJournal, '"
-                    + journal_text.replace("'", "''") + "', [Text.UTF8Encoding]::new($false))\n"
+                    anchor
+                    + f"{indent}_race_j = target_root / {relative!r}\n"
+                    + f"{indent}_race_j.parent.mkdir(parents=True, exist_ok=True)\n"
+                    + f"{indent}_race_j.write_bytes({journal_text.encode('utf-8')!r})\n"
                 )
-                write_utf8(script, content.replace(anchor, injection + anchor, 1))
+                write_utf8(engine, original_engine.replace(anchor, injection, 1))
                 arguments = ('-NonInteractiveInstall',) if name == 'install' else ()
                 result = self.powershell(name, *arguments)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -114,11 +114,17 @@
 - ADR 只记录会长期影响多个变更的稳定决策；安装了 architecture pack 时写入 ADR，否则在现有设计/计划或任务说明中记录结论。短期实现选择不创建 ADR。
 - 技术分析本身不构成授权门。遵守大型计划拆分与确认门、远端/生产操作权限和不可逆操作规则；其他情况下完成推荐后继续工作。
 
-### 项目能力路由
+### 自然语言意图路由与项目能力检查（用户无需手动敲命令）
 
-开始涉及 API、容器、CI/CD、发布或部署触点时，按 [项目配置](docs/WORKFLOW-CONFIGURATION.md) 解析能力来源，再按 [项目能力路由](docs/DEVELOPMENT-CAPABILITIES.md) 加载对应治理规则。有效且已采用的 `workflow.config.json` 优先；旧项目兼容读取 manifest。已安装的流程包不代表启用了相关技术能力。
+用户日常通过**自然语言对话**驱动协作，AI 应在后台主动调用目标项目自带的零依赖脚本并用通俗语言汇报结果，**不要让用户去背诵或手敲命令行参数**：
 
-需要检查接入状态、规则冲突或当前 Git 基线时，运行只读 `python3 scripts/workflow_check.py --repo . --json`。它不运行项目命令，远端和生产状态保持未核实；配置无效或已采用文件失踪时不得静默回退。发布包和 Skill 的安装、采用均不构成操作授权；分发 release CLI/Skill 仅准备；P0 已提供真实 GitHub Tag / Release provider 与受信 Actions 宿主，执行须由宿主在进程内提供独立授权与 provider。deployment 的 P1 提供可信采集/授权与固定 Docker API 单组件替换 SDK；只有实际已配置的可信执行 profile、执行绑定与新鲜精确授权才能调用后端，本地 CLI 仍默认拒绝。按已安装的 `docs/operations/DEPLOYMENT-RUNTIME.md` 与 `DEPLOYMENT-EXECUTION.md` 核验宿主；不得回退到项目命令、宿主 shell、插件或环境凭据。已有明确授权不重复索要，新精确范围须新审批；auth-only permit、claim 或导出 JSON 不能启用执行。回滚须新鲜基线、新请求/授权及同一 collector 的较早历史证明；失败或未知立即停止，不自动重试、清理、回滚或从 JSON 续跑。实际执行也不证明健康、冒烟或生产就绪；不得绕过本地默认拒绝创建 tag、远端 Release 或部署。
+| 当用户在对话中表达这类意图 | AI 在后台自动执行的标准动作 |
+|---|---|
+| “扫描/初始化这个项目”、“更新项目画像/说明书” | 先运行 `python3 scripts/workflow_assist.py discover --repo . --apply` 秒级生成配置与画像草稿，再结合代码核实补充业务细节 |
+| “体检一下项目/工作流”、“看看规则或文档有没有问题” | 运行 `python3 scripts/workflow_check.py --repo . --json` 与 `python3 scripts/workflow_assist.py budget --repo . --json`，用大白话解释异常、过期项或超重文档 |
+| “这个功能做完了，帮我收尾”、“把旧任务整理归档一下” | 更新 `docs/TASKS.md`；若已完成项堆积或用户要求瘦身，运行 `python3 scripts/workflow_assist.py archive-tasks --repo .` 自动归档至 `docs/archive/` |
+| “打开防呆门禁”、“同步规则给 Claude / Cursor / Copilot” | 运行 `python3 scripts/workflow_assist.py hooks install --repo .`，自动配置 Git `pre-push` 及对应客户端拦截器与瘦指针 |
+| “准备发个新版本”、“准备部署/回滚” | 按 [项目配置](docs/WORKFLOW-CONFIGURATION.md) 与 [项目能力路由](docs/DEVELOPMENT-CAPABILITIES.md) 调用 `release_prepare.py` / `deployment_prepare.py` 生成计划，并用通俗语言展示待确认的官方标准命令，未经用户明确批准绝不执行外部变更 |
 
 - 只应用与本次实际触点对应且已启用的 capability；未启用时不强制引入其技术标准。
 - 任务明显涉及某能力但 manifest 未启用时，说明专业审查未覆盖，并建议启用合适 profile；不得声称已完成该领域专项审查。

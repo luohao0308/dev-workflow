@@ -24,15 +24,18 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash fixtures run on Linux/macOS; Windows uses test_upgrade_windows.py')
 class UpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if os.name == 'nt':
+            raise unittest.SkipTest('Bash fixtures run on Linux/macOS; Windows uses test_upgrade_windows.py')
         cls.seed_temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.seed_temp.cleanup)
         cls.seed_root = Path(cls.seed_temp.name).resolve()
         cls.baseline = cls.seed_root / 'baseline'
         cls.baseline.mkdir()
-        for directory in ('core', 'packs', 'scripts'):
+        for directory in ('core', 'packs', 'scripts', 'src'):
             shutil.copytree(ROOT / directory, cls.baseline / directory,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         (cls.baseline / 'VERSION').write_text('0.8.0\n')

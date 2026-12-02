@@ -1,0 +1,437 @@
+"""Zero-config static repository auto-profiler (`dev-workflow discover`).
+
+Scans a target repository in <1 second without executing untrusted code or touching
+the network, automatically identifying languages, monorepo modules, build/test/lint
+commands, contracts, and technical capabilities to pre-fill `workflow.config.json`
+and `docs/PROJECT-SUMMARY.md`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ModuleNotFoundError:  # Python 3.10 fallback
+    tomllib = None  # type: ignore[assignment]
+
+from dev_workflow.config import CAPABILITY_PACKS, CONFIG_NAME, validate_config
+from dev_workflow.errors import ErrorCode, WorkflowError
+from dev_workflow.primitives import (
+    atomic_write_bytes,
+    dump_json_bytes,
+    is_linked,
+    load_json_object,
+    resolve_safe_path,
+    utc_now_iso,
+)
+
+SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".dev-workflow",
+    ".omx",
+    ".venv",
+    "venv",
+    "env",
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    "out",
+    "coverage",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    "vendor",
+}
+
+PLACEHOLDER_MARKER_RE = re.compile(r"YYYY-MM-DD|待初始化|<!--\s*(?:填写|path|command|repo/path)")
+
+
+def _iter_repo_files(root: Path, *, max_depth: int = 3, max_files: int = 1500) -> list[Path]:
+    """Bounded, symlink-safe directory walk for fast static discovery."""
+    results: list[Path] = []
+
+    def _walk(current: Path, depth: int) -> None:
+        if len(results) >= max_files or depth > max_depth:
+            return
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        for entry in entries:
+            if len(results) >= max_files:
+                return
+            if is_linked(entry):
+                continue
+            if entry.is_dir():
+                if entry.name in SKIP_DIRS or entry.name.startswith(".codex"):
+                    continue
+                _walk(entry, depth + 1)
+            elif entry.is_file():
+                results.append(entry)
+
+    _walk(root, 0)
+    return results
+
+
+def _detect_package_manager(root: Path) -> str:
+    if (root / "pnpm-lock.yaml").is_file() or (root / "pnpm-workspace.yaml").is_file():
+        return "pnpm"
+    if (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
+        return "bun"
+    if (root / "yarn.lock").is_file():
+        return "yarn"
+    return "npm"
+
+
+def _parse_makefile_targets(makefile: Path) -> set[str]:
+    targets: set[str] = set()
+    try:
+        text = makefile.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return targets
+    for line in text.splitlines():
+        match = re.match(r"^([a-zA-Z0-9_-]+)\s*:(?!=)", line)
+        if match:
+            name = match.group(1)
+            if name != ".PHONY":
+                targets.add(name)
+    return targets
+
+
+def discover_project(repo: Path) -> dict[str, Any]:
+    """Perform pure static inspection of `repo` and return a structured project profile."""
+    if is_linked(repo) or not repo.is_dir():
+        raise WorkflowError(ErrorCode.UNSAFE_PATH, f"Repository root is missing or linked: {repo}")
+    root = repo.resolve()
+    files = _iter_repo_files(root)
+    rel_files = [f.relative_to(root).as_posix() for f in files]
+    rel_set = set(rel_files)
+
+    languages: list[str] = []
+    commands: dict[str, dict[str, str]] = {}
+    capabilities: list[str] = []
+    modules: list[str] = []
+    contracts: list[str] = []
+
+    def add_lang(lang: str) -> None:
+        if lang not in languages:
+            languages.append(lang)
+
+    def add_cap(cap: str) -> None:
+        if cap in CAPABILITY_PACKS and cap not in capabilities:
+            capabilities.append(cap)
+
+    def set_cmd(name: str, cmd: str, cwd: str = ".") -> None:
+        if name not in commands:
+            commands[name] = {"command": cmd, "cwd": cwd}
+
+    # 1. Python detection
+    pyproject_path = root / "pyproject.toml"
+    if pyproject_path.is_file() and not is_linked(pyproject_path):
+        add_lang("Python")
+        try:
+            py_data = tomllib.loads(pyproject_path.read_text(encoding="utf-8")) if tomllib else {}
+        except Exception:
+            py_data = {}
+        tool_cfg = py_data.get("tool", {}) if isinstance(py_data, dict) else {}
+        raw_pyproject = pyproject_path.read_text(encoding="utf-8", errors="ignore")
+        has_pytest = "pytest" in tool_cfg or "[tool.pytest" in raw_pyproject
+        has_ruff = "ruff" in tool_cfg or "[tool.ruff" in raw_pyproject
+        has_mypy = "mypy" in tool_cfg or "[tool.mypy" in raw_pyproject
+        if has_pytest or (root / "tests").is_dir():
+            set_cmd("test", "pytest" if has_pytest else "python3 -m unittest discover -s tests")
+        if has_ruff:
+            set_cmd("lint", "ruff check .")
+        if has_mypy:
+            set_cmd("typecheck", "mypy src" if (root / "src").is_dir() else "mypy .")
+    elif any(name in rel_set for name in ("requirements.txt", "setup.py", "setup.cfg")):
+        add_lang("Python")
+        if (root / "tests").is_dir():
+            set_cmd("test", "python3 -m unittest discover -s tests")
+
+    # 2. Node / TypeScript detection
+    pkg_json_path = root / "package.json"
+    is_workspace = (root / "pnpm-workspace.yaml").is_file()
+    if pkg_json_path.is_file() and not is_linked(pkg_json_path):
+        try:
+            pkg_data = json.loads(pkg_json_path.read_text(encoding="utf-8"))
+        except Exception:
+            pkg_data = {}
+        if isinstance(pkg_data, dict):
+            if "workspaces" in pkg_data:
+                is_workspace = True
+            deps = {
+                **(pkg_data.get("dependencies") or {}),
+                **(pkg_data.get("devDependencies") or {}),
+            }
+            if "typescript" in deps or (root / "tsconfig.json").is_file():
+                add_lang("TypeScript")
+            else:
+                add_lang("JavaScript")
+            pm = _detect_package_manager(root)
+            run_prefix = f"{pm} run" if pm == "npm" else pm
+            scripts = pkg_data.get("scripts")
+            if isinstance(scripts, dict):
+                for script_key, canonical_name in (
+                    ("test", "test"),
+                    ("lint", "lint"),
+                    ("typecheck", "typecheck"),
+                    ("check-types", "typecheck"),
+                    ("build", "build"),
+                    ("dev", "dev"),
+                    ("start", "start"),
+                ):
+                    if script_key in scripts and isinstance(scripts[script_key], str):
+                        cmd_str = f"{pm} test" if (pm == "npm" and script_key == "test") else f"{run_prefix} {script_key}"
+                        set_cmd(canonical_name, cmd_str)
+
+    # 3. Go / Rust / JVM detection
+    if "go.mod" in rel_set or "go.work" in rel_set:
+        add_lang("Go")
+        if "go.work" in rel_set:
+            is_workspace = True
+        set_cmd("test", "go test ./...")
+        set_cmd("build", "go build ./...")
+
+    if "Cargo.toml" in rel_set:
+        add_lang("Rust")
+        try:
+            cargo_txt = (root / "Cargo.toml").read_text(encoding="utf-8", errors="ignore")
+            cargo_data = tomllib.loads(cargo_txt) if tomllib else {}
+            if (isinstance(cargo_data, dict) and "workspace" in cargo_data) or "[workspace]" in cargo_txt:
+                is_workspace = True
+        except Exception:
+            pass
+        set_cmd("test", "cargo test")
+        set_cmd("lint", "cargo clippy --all-targets")
+        set_cmd("build", "cargo build")
+
+    if any(n in rel_set for n in ("pom.xml", "build.gradle", "build.gradle.kts")):
+        add_lang("Java/Kotlin")
+        if "pom.xml" in rel_set:
+            set_cmd("test", "mvn test")
+            set_cmd("build", "mvn package -DskipTests")
+        else:
+            gradle_cmd = "./gradlew" if (root / "gradlew").is_file() else "gradle"
+            set_cmd("test", f"{gradle_cmd} test")
+            set_cmd("build", f"{gradle_cmd} assemble")
+
+    # 4. Makefile fallback commands
+    makefile = root / "Makefile"
+    if makefile.is_file() and not is_linked(makefile):
+        mk_targets = _parse_makefile_targets(makefile)
+        for target_name in ("test", "lint", "build", "check"):
+            if target_name in mk_targets:
+                set_cmd(target_name, f"make {target_name}")
+
+    # 5. Submodules / monorepo directory topology
+    subproject_manifests = ("package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml")
+    for rel in rel_files:
+        parts = rel.split("/")
+        if len(parts) >= 2 and parts[-1] in subproject_manifests:
+            mod_dir = "/".join(parts[:-1])
+            if mod_dir not in modules:
+                modules.append(mod_dir)
+    for top_dir in ("src", "core", "packs", "backend", "frontend", "api", "web", "apps", "packages", "services", "scripts", "tests"):
+        p = root / top_dir
+        if p.is_dir() and not is_linked(p) and top_dir not in modules:
+            modules.append(top_dir)
+
+    topology = "monorepo" if (is_workspace or len([m for m in modules if "/" in m]) >= 2) else "single-repo"
+
+    # 6. CI/CD, Containers, Deployment, and API Contract Capabilities
+    for rel in rel_files:
+        lower = rel.lower()
+        base = lower.rsplit("/", 1)[-1]
+        if lower.startswith(".github/workflows/") and lower.endswith((".yml", ".yaml")):
+            add_cap("cicd:github-actions")
+        elif base == ".gitlab-ci.yml":
+            add_cap("cicd:gitlab-ci")
+        elif base == "jenkinsfile":
+            add_cap("cicd:jenkins")
+
+        if base in ("dockerfile", "containerfile") or base.startswith("dockerfile."):
+            add_cap("containers:oci-docker")
+        if base in ("compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml") or (
+            "compose" in base and base.endswith((".yml", ".yaml"))
+        ):
+            add_cap("containers:compose")
+            add_cap("deployment:compose")
+        if base == "chart.yaml" or lower.startswith(("k8s/", "kubernetes/", "helm/", "charts/")):
+            add_cap("deployment:kubernetes-helm")
+
+        if base in ("openapi.yaml", "openapi.yml", "openapi.json", "swagger.yaml", "swagger.json"):
+            add_cap("api:rest-openapi")
+            contracts.append(rel)
+        elif lower.endswith((".graphql", ".gql")):
+            add_cap("api:graphql")
+            contracts.append(rel)
+        elif lower.endswith(".proto"):
+            add_cap("api:grpc")
+            contracts.append(rel)
+        elif lower.endswith(".schema.json"):
+            contracts.append(rel)
+
+    # 7. Existing authoritative documents mapping
+    doc_candidates = {
+        "readme": "README.md",
+        "agents": "AGENTS.md",
+        "design": "DESIGN.md",
+        "tasks": "docs/TASKS.md",
+        "summary": "docs/PROJECT-SUMMARY.md",
+        "adoption": "docs/WORKFLOW-ADOPTION.md",
+        "architecture": "docs/architecture/SYSTEM.md",
+    }
+    documents = {
+        key: rel_path
+        for key, rel_path in doc_candidates.items()
+        if (root / rel_path).is_file() and not is_linked(root / rel_path)
+    }
+
+    recommended_packs: list[str] = ["delivery"]
+    for cap in capabilities:
+        pack = CAPABILITY_PACKS[cap]
+        if pack not in recommended_packs:
+            recommended_packs.append(pack)
+    if topology == "monorepo" and "architecture" not in recommended_packs:
+        recommended_packs.append("architecture")
+    if contracts and "contracts" not in recommended_packs:
+        recommended_packs.append("contracts")
+
+    return {
+        "schemaVersion": 1,
+        "discoveredAt": utc_now_iso(),
+        "projectName": root.name,
+        "repository": str(root),
+        "topology": topology,
+        "languages": languages or ["Unknown"],
+        "modules": sorted(modules),
+        "commands": commands,
+        "detectedCapabilities": capabilities,
+        "contracts": sorted(contracts)[:25],
+        "documents": documents,
+        "recommendedPacks": sorted(recommended_packs),
+    }
+
+
+def render_project_summary_markdown(profile: dict[str, Any]) -> str:
+    """Render a clean, factual `docs/PROJECT-SUMMARY.md` from discovered facts."""
+    today = profile["discoveredAt"][:10]
+    langs = ", ".join(profile["languages"])
+    mods = ", ".join(f"`{m}`" for m in profile["modules"]) if profile["modules"] else "Unknown"
+    caps = ", ".join(f"`{c}`" for c in profile["detectedCapabilities"]) if profile["detectedCapabilities"] else "None detected"
+    contracts = ", ".join(f"`{c}`" for c in profile["contracts"]) if profile["contracts"] else "None detected"
+
+    cmd_lines = [
+        f"- **{name}**: `{spec['command']}` (cwd: `{spec.get('cwd', '.')}`)"
+        for name, spec in profile["commands"].items()
+    ]
+    if not cmd_lines:
+        cmd_lines = ["- Unknown（尚未检测到标准测试或构建入口，请按项目事实补充）"]
+
+    doc_lines = [f"- **{k}**: `{v}`" for k, v in profile["documents"].items()]
+    if not doc_lines:
+        doc_lines = ["- `README.md`（若存在）"]
+
+    return (
+        "# 项目画像摘要（Project Summary）\n\n"
+        f"- **项目名称**: `{profile['projectName']}`\n"
+        f"- **最近静态扫描日期**: {today}\n"
+        f"- **仓库拓扑**: `{profile['topology']}`\n"
+        f"- **主要语言/技术栈**: {langs}\n"
+        f"- **主要目录/模块**: {mods}\n"
+        f"- **识别到的技术能力**: {caps}\n\n"
+        "## 常用开发与验证命令\n\n"
+        + "\n".join(cmd_lines)
+        + "\n\n## 契约与 Schema 入口\n\n"
+        f"- {contracts}\n\n"
+        "## 既有关键文档映射\n\n"
+        + "\n".join(doc_lines)
+        + "\n\n## 待人工确认边界（Unknowns）\n\n"
+        "- 生产环境地址、凭据与发布审批窗口：Unknown（需人工确认，禁止猜测）\n"
+        "- 数据迁移与回滚特殊约束：Unknown\n"
+    )
+
+
+def apply_discovery(
+    repo: Path,
+    *,
+    force_summary: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Generate/merge `workflow.config.json` and initialize `docs/PROJECT-SUMMARY.md` safely."""
+    root = repo.resolve()
+    profile = discover_project(root)
+    writes: list[str] = []
+    skipped: list[str] = []
+
+    # 1. Build or merge `workflow.config.json`
+    cfg_path = resolve_safe_path(root, CONFIG_NAME)
+    if cfg_path.exists():
+        cfg_obj = load_json_object(cfg_path, label=CONFIG_NAME)
+        errs = validate_config(cfg_obj)
+        if errs:
+            raise WorkflowError(ErrorCode.INVALID_CONFIG, "; ".join(errs))
+        merged_caps = list(
+            dict.fromkeys([*cfg_obj.get("enabledCapabilities", []), *profile["detectedCapabilities"]])
+        )
+        merged_cmds = {**profile["commands"], **cfg_obj.get("commands", {})}
+        merged_docs = {**profile["documents"], **cfg_obj.get("documents", {})}
+        new_cfg = {
+            **cfg_obj,
+            "enabledCapabilities": merged_caps,
+            "commands": merged_cmds,
+            "documents": merged_docs,
+        }
+    else:
+        new_cfg = {
+            "schemaVersion": 1,
+            "enabledCapabilities": profile["detectedCapabilities"],
+            "commands": profile["commands"],
+            "documents": profile["documents"],
+            "extensions": {},
+        }
+
+    if not cfg_path.exists() or load_json_object(cfg_path, label=CONFIG_NAME) != new_cfg:
+        writes.append(CONFIG_NAME)
+        if not dry_run:
+            atomic_write_bytes(cfg_path, dump_json_bytes(new_cfg))
+    else:
+        skipped.append(CONFIG_NAME)
+
+    # 2. Populate `docs/PROJECT-SUMMARY.md` if missing or still containing scaffold placeholders
+    summary_rel = "docs/PROJECT-SUMMARY.md"
+    summary_path = resolve_safe_path(root, summary_rel)
+    should_write_summary = False
+    if not summary_path.exists():
+        should_write_summary = True
+    elif force_summary:
+        should_write_summary = True
+    else:
+        existing_txt = summary_path.read_text(encoding="utf-8", errors="replace")
+        if PLACEHOLDER_MARKER_RE.search(existing_txt):
+            should_write_summary = True
+
+    if should_write_summary:
+        writes.append(summary_rel)
+        if not dry_run:
+            atomic_write_bytes(summary_path, render_project_summary_markdown(profile).encode("utf-8"))
+    else:
+        skipped.append(summary_rel)
+
+    return {
+        "dryRun": dry_run,
+        "writes": writes,
+        "skipped": skipped,
+        "profile": profile,
+    }

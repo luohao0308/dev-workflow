@@ -1,6 +1,6 @@
 # 部署与回滚只读计划
 
-本包提供 Python 3.10+ 标准库工具 `scripts/deployment_prepare.py`，规划环境内的组件变更、完整目标与回滚身份，并比较显式提供的观测快照。该离线 CLI 不执行项目命令、不访问网络、不连接服务器，`executionAvailable` 与 `productionReady` 始终为 `false`。另外提供的固定 Docker API 执行 SDK 仅由实际配置的可信宿主嵌入，见 [部署执行](DEPLOYMENT-EXECUTION.md)；计划通过不会启用它。可直接使用工具，无需安装 Skill；`workflow-deploy` 是独立显式安装的第五个可选入口，`--all-packs` 不安装 Skill。
+本包提供 Python 3.10+ 标准库工具 `scripts/deployment_prepare.py`，规划环境内的组件变更、完整目标与回滚身份，并比较显式提供的观测快照。该离线 CLI 不执行项目命令、不访问网络、不连接服务器，`executionAvailable` 与 `productionReady` 始终为 `false`。若需在本地或受控运行器调用官方标准工具（`docker compose`、`kubectl`、`helm`），参见 [部署治理与门禁执行](DEPLOYMENT-GOVERNANCE.md) 中的 `dev-workflow guard-exec`。可直接使用工具，无需安装 Skill；`workflow-deploy` 是独立显式安装的可选入口，`--all-packs` 不安装 Skill。
 
 ## 配置与命令引用
 
