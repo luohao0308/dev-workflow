@@ -24,6 +24,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + '\n', encoding='utf-8')
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash fixtures run on Linux/macOS; Windows uses test_upgrade_windows.py')
 class UpgradeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -1,5 +1,6 @@
 """Project-owned settings and release records survive package removal."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash uninstall coverage runs on Linux/macOS; Windows uses integration.ps1')
 class ConfigurationUninstallTests(unittest.TestCase):
     def run_command(self, *args):
         proc = subprocess.run(args, text=True, capture_output=True)

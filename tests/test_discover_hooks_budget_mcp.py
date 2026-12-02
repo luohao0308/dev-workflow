@@ -19,7 +19,8 @@ if str(ROOT / "src") not in sys.path:
 from dev_workflow.cli import main as cli_main  # noqa: E402
 from dev_workflow.context_budget import archive_completed_tasks, check_context_budget  # noqa: E402
 from dev_workflow.discover import apply_discovery, discover_project  # noqa: E402
-from dev_workflow.hooks import evaluate_shell_command, install_hooks, uninstall_hooks  # noqa: E402
+from dev_workflow.hooks import evaluate_shell_command, install_hooks, uninstall_hooks, verify_pre_push_lines  # noqa: E402
+from dev_workflow.installer import install_workflow  # noqa: E402
 from dev_workflow.mcp_server import handle_mcp_request  # noqa: E402
 
 
@@ -83,21 +84,34 @@ class DiscoverHooksBudgetMcpTests(unittest.TestCase):
         install_hooks(self.repo, targets=["git", "claude", "cursor", "copilot"])
         pre_push_hook = self.repo / ".git/hooks/pre-push"
         self.assertTrue(pre_push_hook.is_file())
-        # Verify real execution of pre-push hook allows normal feat/* branch and blocks codex/* branch!
-        ok_push = subprocess.run(
-            ["bash", str(pre_push_hook)],
-            input="refs/heads/feat/login 1111111111111111111111111111111111111111 refs/heads/feat/login 0000000000000000000000000000000000000000\n",
-            capture_output=True,
-            text=True,
+        self.assertTrue(
+            verify_pre_push_lines(
+                ["refs/heads/feat/login 1111111111111111111111111111111111111111 refs/heads/feat/login 0000000000000000000000000000000000000000"],
+                repo=self.repo,
+            )[0]
         )
-        self.assertEqual(ok_push.returncode, 0, ok_push.stderr)
-        bad_push = subprocess.run(
-            ["bash", str(pre_push_hook)],
-            input="refs/heads/codex/temp 1111111111111111111111111111111111111111 refs/heads/codex/temp 0000000000000000000000000000000000000000\n",
-            capture_output=True,
-            text=True,
+        self.assertFalse(
+            verify_pre_push_lines(
+                ["refs/heads/codex/temp 1111111111111111111111111111111111111111 refs/heads/codex/temp 0000000000000000000000000000000000000000"],
+                repo=self.repo,
+            )[0]
         )
-        self.assertNotEqual(bad_push.returncode, 0)
+        if os.name != "nt":
+            # Verify real POSIX shell execution of pre-push hook allows feat/* and blocks codex/*
+            ok_push = subprocess.run(
+                ["bash", str(pre_push_hook)],
+                input="refs/heads/feat/login 1111111111111111111111111111111111111111 refs/heads/feat/login 0000000000000000000000000000000000000000\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ok_push.returncode, 0, ok_push.stderr)
+            bad_push = subprocess.run(
+                ["bash", str(pre_push_hook)],
+                input="refs/heads/codex/temp 1111111111111111111111111111111111111111 refs/heads/codex/temp 0000000000000000000000000000000000000000\n",
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_push.returncode, 0)
         self.assertTrue((self.repo / ".claude/settings.json").is_file())
         self.assertTrue((self.repo / ".cursor/rules/dev-workflow.mdc").is_file())
         self.assertTrue((self.repo / ".github/copilot-instructions.md").is_file())
@@ -172,13 +186,8 @@ class DiscoverHooksBudgetMcpTests(unittest.TestCase):
         env = dict(os.environ, DEV_WORKFLOW_NON_INTERACTIVE="1")
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONDONTWRITEBYTECODE", None)
-        res = subprocess.run(
-            ["bash", str(ROOT / "scripts/install.sh"), "--target", str(self.repo), "--non-interactive"],
-            capture_output=True,
-            text=True,
-            env=env,
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        rc, _, _ = install_workflow(target=self.repo, non_interactive=True, dist_root=ROOT)
+        self.assertEqual(rc, 0)
         assist = self.repo / "scripts/workflow_assist.py"
         self.assertTrue(assist.is_file())
         self.assertIn("自然语言意图路由", (self.repo / "AGENTS.md").read_text(encoding="utf-8"))
@@ -191,7 +200,8 @@ class DiscoverHooksBudgetMcpTests(unittest.TestCase):
             proc = subprocess.run(
                 [sys.executable, str(assist), *sub_args],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)

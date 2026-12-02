@@ -441,7 +441,12 @@ def manage_hooks(root: Path, action: str, targets: list[str], *, dry_run: bool =
     )
     actions: list[str] = []
     if "git" in targets:
-        proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--git-path", "hooks/pre-push"], capture_output=True, text=True)
+        proc = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--git-path", "hooks/pre-push"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
         if proc.returncode == 0 and proc.stdout.strip():
             raw_h = Path(proc.stdout.strip())
             hp = raw_h if raw_h.is_absolute() else (root / raw_h).resolve()
@@ -531,6 +536,14 @@ def manage_hooks(root: Path, action: str, targets: list[str], *, dry_run: bool =
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if callable(reconf) and enc and enc != "utf8":
+            try:
+                reconf(encoding="utf-8", errors="backslashreplace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 

@@ -9,6 +9,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
+import sys
 import tempfile
 from typing import Any
 
@@ -26,6 +27,18 @@ CORE_BLOCK_START = b"<!-- AI-WORKFLOW:CORE:START -->"
 CORE_BLOCK_END = b"<!-- AI-WORKFLOW:CORE:END -->"
 EXCLUDE_BLOCK_START = "# BEGIN dev-workflow managed excludes"
 EXCLUDE_BLOCK_END = "# END dev-workflow managed excludes"
+
+
+def ensure_utf8_stdio() -> None:
+    """Reconfigure standard streams to UTF-8 on Windows when redirected to non-UTF-8 pipes."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
+        if callable(reconf) and enc and enc != "utf8":
+            try:
+                reconf(encoding="utf-8", errors="backslashreplace")
+            except Exception:
+                pass
 
 
 def utc_now_iso(*, compact_z: bool = True) -> str:

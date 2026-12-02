@@ -20,6 +20,7 @@ from dev_workflow.hooks import (
 )
 from dev_workflow.installer import main_audit, main_install, main_uninstall
 from dev_workflow.mcp_server import serve_stdio
+from dev_workflow.primitives import ensure_utf8_stdio
 from dev_workflow.skills import run_manage_skills
 
 
@@ -177,6 +178,7 @@ def _cmd_guard_exec(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None, *, dist_root: Path | None = None) -> int:
     """Unified `dev-workflow` CLI dispatcher."""
+    ensure_utf8_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw or raw[0] in ("-h", "--help"):
         print(

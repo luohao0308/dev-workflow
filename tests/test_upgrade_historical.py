@@ -55,6 +55,7 @@ def outside_core(data):
     return data[:start], data[finish:]
 
 
+@unittest.skipIf(os.name == 'nt', 'v0.8.0 Bash archive fixtures run on Linux/macOS')
 class HistoricalUpgradeTests(unittest.TestCase):
     def test_historical_upgrade_preserves_and_rejects_conflicting_runtime_helper(self):
         with tempfile.TemporaryDirectory() as directory:

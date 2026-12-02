@@ -21,7 +21,13 @@ if ($Strict) { $cliArgs += '--strict' }
 if ($Json) { $cliArgs += '--json' }
 
 $oldPyPath = $env:PYTHONPATH
+$oldPyUtf8 = $env:PYTHONUTF8
+$oldPyIoEnc = $env:PYTHONIOENCODING
+$oldOutEnc = [Console]::OutputEncoding
 $env:PYTHONPATH = if ($oldPyPath) { "$srcPath$([IO.Path]::PathSeparator)$oldPyPath" } else { $srcPath }
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $errFile = [IO.Path]::GetTempFileName()
 try {
     & $pyCmd.Source -B -c "import sys; from pathlib import Path; from dev_workflow.installer import main_audit; raise SystemExit(main_audit(sys.argv[2:], dist_root=Path(sys.argv[1])))" $sourceRoot @cliArgs 2>$errFile
@@ -33,5 +39,8 @@ try {
     exit $code
 } finally {
     $env:PYTHONPATH = $oldPyPath
+    $env:PYTHONUTF8 = $oldPyUtf8
+    $env:PYTHONIOENCODING = $oldPyIoEnc
+    [Console]::OutputEncoding = $oldOutEnc
     if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue }
 }

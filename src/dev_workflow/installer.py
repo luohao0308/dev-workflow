@@ -31,6 +31,7 @@ from dev_workflow.primitives import (
     UTC_TIMESTAMP_RE,
     atomic_write_bytes,
     ensure_safe_ancestors,
+    ensure_utf8_stdio,
     escape_git_exclude_path,
     extract_core_block,
     is_linked,
@@ -68,7 +69,8 @@ def _git_query(cwd: Path, *args: str) -> tuple[int, str]:
         proc = subprocess.run(
             ["git", "-C", str(cwd), *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
         return proc.returncode, proc.stdout.strip()
@@ -296,7 +298,13 @@ def _run_upgrade_check_if_present(
     cmd = [py_exe, str(upgrade_script), "check", "--target", str(target_root), "--operation", operation]
     if strict:
         cmd.append("--strict")
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONUTF8": "1"},
+    )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip() or f"upgrade check failed for {operation}"
         raise WorkflowError(ErrorCode.UPGRADE_CONFLICT, detail, exit_code=1)
@@ -1418,7 +1426,9 @@ def audit_workflow(
             proc = subprocess.run(
                 [sys.executable, "-B", str(fc_script), "--root", str(target_root), "--check"],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env={**os.environ, "PYTHONUTF8": "1"},
             )
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout).strip() or "feature-catalog --check 失败"
@@ -1829,6 +1839,7 @@ def uninstall_workflow(
 
 def main_install(argv: list[str] | None = None, *, dist_root: Path | None = None) -> int:
     """CLI entrypoint compatible with `scripts/install.sh` and `scripts/install.ps1`."""
+    ensure_utf8_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
     dry_run = False
     all_packs = False
@@ -1959,6 +1970,7 @@ def main_install(argv: list[str] | None = None, *, dist_root: Path | None = None
 
 def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) -> int:
     """CLI entrypoint compatible with `scripts/audit.sh` and `scripts/audit.ps1`."""
+    ensure_utf8_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
     target: str | None = None
     strict = False
@@ -1999,6 +2011,7 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
 
 def main_uninstall(argv: list[str] | None = None, *, dist_root: Path | None = None) -> int:
     """CLI entrypoint compatible with `scripts/uninstall.sh` and `scripts/uninstall.ps1`."""
+    ensure_utf8_stdio()
     raw = list(sys.argv[1:] if argv is None else argv)
     target: str | None = None
     packs_raw: list[str] = []

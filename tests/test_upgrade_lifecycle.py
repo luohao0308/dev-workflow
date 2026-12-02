@@ -21,6 +21,7 @@ def fingerprint(target):
     return {str(p.relative_to(target)): p.read_bytes() for p in target.rglob('*') if p.is_file()}
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash lifecycle suites run on Linux/macOS; Windows uses test_upgrade_windows.py and integration.ps1')
 class LifecycleLockTests(unittest.TestCase):
     def test_existing_owner_blocks_all_entrypoints_without_changes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -96,6 +97,7 @@ class LifecycleLockTests(unittest.TestCase):
             self.assertFalse((target / '.dev-workflow').exists())
 
 
+@unittest.skipIf(os.name == 'nt', 'POSIX shebang interpreter shim runs on Linux/macOS')
 class AuditUpgradeStrictTests(unittest.TestCase):
     def test_audit_forwards_strict_only_when_requested(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -134,6 +136,7 @@ class AuditUpgradeStrictTests(unittest.TestCase):
                     log.unlink()
 
 
+@unittest.skipIf(os.name == 'nt', 'Bash lifecycle suites run on Linux/macOS; Windows uses test_upgrade_windows.py and integration.ps1')
 class UpgradeLifecycleTests(unittest.TestCase):
     def assert_success(self, name, target, *args):
         result = run_script(name, target, *args)
