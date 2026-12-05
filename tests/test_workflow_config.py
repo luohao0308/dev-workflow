@@ -254,6 +254,25 @@ class ConfigurationTests(unittest.TestCase):
         self.write(self.manifest, self.original | {'onboarding': {'status': 'pending'}})
         self.assertEqual(doctor.check(self.root)['onboarding']['status'], 'pending')
 
+    def test_doctor_does_not_read_adoption_status_from_examples(self):
+        from dev_workflow.primitives import parse_header_field
+
+        adoption = self.root / 'docs' / 'WORKFLOW-ADOPTION.md'
+        adoption.parent.mkdir()
+        self.write(self.manifest, self.original | {'onboarding': {'status': 'ready'}})
+        for body in (
+            '# Adoption\n\n## Example\n\nstatus: ready\n',
+            '# Adoption\n\n```yaml\nstatus: ready\n```\n',
+            '---\nworkflow: dev-workflow\n---\nstatus: ready\n',
+            '---\nstatus: ready\n',
+        ):
+            with self.subTest(body=body):
+                adoption.write_bytes(body.replace('\n', '\r\n').encode('utf-8-sig'))
+                report = doctor.check(self.root)
+                self.assertEqual(report['onboarding']['status'], 'unknown')
+                self.assertIn('onboarding.unverified', {issue['code'] for issue in report['issues']})
+                self.assertIsNone(parse_header_field(body, 'status', set(doctor.ADOPTION_STATES)))
+
     def test_doctor_detects_local_baseline_divergence(self):
         def git(*args):
             return subprocess.run(['git', '-C', str(self.root), *args], check=True, capture_output=True)
