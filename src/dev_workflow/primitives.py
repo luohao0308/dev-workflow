@@ -385,30 +385,21 @@ def update_managed_exclude_block(existing_text: str, patterns: list[str] | None,
 def parse_header_field(text: str, field_name: str, allowed_values: set[str] | None = None) -> str | None:
     """Extract `field_name: value` from YAML frontmatter or pre-body header lines only.
 
-    Stops at the first Markdown heading (`# `) outside frontmatter so code blocks
-    and examples in the document body are never mistaken for authoritative metadata.
+    Legacy metadata may follow the title, before a section heading or code fence.
     """
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    in_frontmatter = False
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if idx == 0 and stripped == "---":
-            in_frontmatter = True
-            continue
-        if in_frontmatter:
-            if stripped == "---":
-                break
-        else:
-            if line.startswith("#"):
-                # Allow `# Title` on line 0 followed by metadata lines (`status: active`)
-                # before the first `## ` section, matching core WORKING-CONTEXT.md template!
-                if line.startswith("## "):
-                    break
-                continue
+    in_frontmatter = lines[0].strip() == "---"
+    if in_frontmatter:
+        closing = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+        if closing is None:
+            return None
+        lines = lines[1:closing]
+    for line in lines:
+        if not in_frontmatter and re.match(r"^[ \t]*(?:#{2,}[ \t]|`{3,}|~{3,})", line):
+            break
         match = re.match(rf"^{re.escape(field_name)}:\s*(\S+)\s*$", line)
         if match:
             val = match.group(1)
             if allowed_values is None or val in allowed_values:
                 return val
-            return None
     return None

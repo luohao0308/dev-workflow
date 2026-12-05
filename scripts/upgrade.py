@@ -240,7 +240,7 @@ def git(root: Path, *arguments: str) -> str | None:
     raise ValueError('Git repository inspection failed; no upgrade writes are allowed')
 
 
-def exclude_info(root: Path, manifest: dict) -> tuple[Path, bytes, bytes] | None:
+def exclude_info(root: Path, manifest: dict, retired_paths: tuple[str, ...] = ()) -> tuple[Path, bytes, bytes] | None:
     top = git(root, 'rev-parse', '--show-toplevel')
     if top is None:
         return None
@@ -286,7 +286,11 @@ def exclude_info(root: Path, manifest: dict) -> tuple[Path, bytes, bytes] | None
             end += 1
         elif end != len(before):
             raise ValueError('Inline Git exclude marker is invalid')
-        after = before[:start] + managed + before[end:]
+        # Move existing exclusions out of the managed block, before any following
+        # user rules, so retiring workflow ownership preserves ignore precedence.
+        retired_patterns = {('/' + escape(prefix + name)).encode('utf-8') for name in retired_paths}
+        retained = [line for line in before[start:end].splitlines() if line in retired_patterns]
+        after = before[:start] + managed + b''.join(line + newline for line in retained) + before[end:]
     else:
         after = before + (newline if before and not before.endswith(b'\n') else b'') + managed
     return path, before, after
@@ -366,6 +370,7 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
         raise ValueError('Baseline, distribution and target must be separate directories')
     if version(baseline) != manifest['workflowVersion']:
         raise ValueError('Baseline VERSION does not match the installed version')
+    upgrading_to_015 = (manifest['workflowVersion'], version(SOURCE)) == ('0.14.0', '0.15.0')
     old = inventory(baseline, manifest['installedPacks'])
     new = inventory(SOURCE, manifest['installedPacks'])
     existing = {e['path']: e for e in manifest['files']}
@@ -385,6 +390,13 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
             if entry and incoming and entry['source'] != incoming[0]:
                 raise ValueError('Overlay ownership changed; manual migration required')
             if incoming is None:
+                if upgrading_to_015 and entry['source'] in {'deployment', 'release'}:
+                    if entry['action'] == 'created' and entry['installedSha256'] != row['baselineSha256']:
+                        raise ValueError('Retired file baseline does not match the installation')
+                    row.update(action='retire', reason='Removed in 0.15; preserve the project file and end workflow ownership',
+                               afterSha256=digest(local))
+                    entries.append(row)
+                    continue
                 raise ValueError('Source removed this file; deletion is never automatic')
             if (name == 'scripts/workflow_lock.py' and local is not None and local != incoming[1]
                     and (entry is None or entry['action'] != 'created')):
@@ -406,7 +418,10 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
                     new_block = block(incoming[1])[0]
                     local_block, start, finish = block(local)
                     core_state = state.get('coreBlock')
-                    if not proven and not (core_state and core_state['version'] == manifest['workflowVersion'] and core_state['baselineSha256'] == digest(old_block)):
+                    verified_append = (upgrading_to_015 and entry['action'] in {'appended', 'managed-block'}
+                                       and local_block.replace(b'\r\n', b'\n').rstrip(b'\n')
+                                       == old_block.replace(b'\r\n', b'\n').rstrip(b'\n'))
+                    if not proven and not verified_append and not (core_state and core_state['version'] == manifest['workflowVersion'] and core_state['baselineSha256'] == digest(old_block)):
                         raise ValueError('Core baseline is missing or unproven; version text alone is insufficient')
                     combined = merge(old_block, local_block, new_block)
                     merged = local[:start] + combined + local[finish:]
@@ -438,13 +453,22 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
     return plan, output
 
 
+def retired_excludes(before: dict, plan: dict) -> tuple[str, ...]:
+    retired = {row['path'] for row in plan['entries'] if row['action'] == 'retire'}
+    return tuple(sorted(entry['path'] for entry in before['files']
+                        if entry['path'] in retired and entry['action'] == 'created'
+                        and not entry['path'].startswith('docs/operations/runbooks/')))
+
+
 def after_manifest(before: dict, plan: dict) -> dict:
     result = deepcopy(before)
     current = {entry['path']: deepcopy(entry) for entry in before['files']}
     state = deepcopy(before.get('upgradeState') or dict(schemaVersion=1, coreBlock=None, projectOwned=[], lastTransaction=None))
     for row in plan['entries']:
         name = row['path']
-        if name not in current:
+        if row['action'] == 'retire':
+            del current[name]
+        elif name not in current:
             current[name] = dict(path=name, source=row['source'], action='created' if row['action'] == 'create' else 'preserved',
                                  installedSha256=row['nextBaselineSha256'] if row['action'] == 'create' else None)
         elif row.get('coreBlock'):
@@ -511,13 +535,14 @@ def destination(root: Path, key: str, exclude: str | None) -> Path:
 
 def transact(root: Path, manifest: dict, payloads: dict[str, bytes], operation: str, transaction: str,
              snapshot: dict[str, tuple[str, bytes]] | None = None,
-             expected: dict[str, str | None] | None = None, evidence: dict | None = None) -> dict:
+             expected: dict[str, str | None] | None = None, evidence: dict | None = None,
+             retired_paths: tuple[str, ...] = ()) -> dict:
     manifest = deepcopy(manifest)
     manifest['upgradeState']['lastTransaction'] = transaction
     if snapshot is not None:
         manifest['upgradeState']['baselineSnapshot'] = transaction
     payloads = dict(payloads)
-    info = exclude_info(root, manifest)
+    info = exclude_info(root, manifest, retired_paths)
     if info and info[1] != info[2]:
         payloads['@git-exclude'] = info[2]
     payloads[MANIFEST] = encoded(manifest)
@@ -579,7 +604,8 @@ def apply(root: Path, saved: dict) -> dict:
             raise ValueError('Upgrade plan is stale or modified; regenerate and review it')
         if not fresh['ready']:
             raise ValueError('Upgrade has conflicts; no files were changed')
-        manifest = after_manifest(load(root), fresh)
+        old_manifest = load(root)
+        manifest = after_manifest(old_manifest, fresh)
         snapshot = inventory(SOURCE, manifest['installedPacks'])
         if version(SOURCE) != fresh['toVersion'] or any(digest(snapshot[row['path']][1]) != row['nextBaselineSha256'] for row in fresh['entries'] if row['path'] in snapshot):
             raise ValueError('Distribution changed during preparation')
@@ -589,7 +615,8 @@ def apply(root: Path, saved: dict) -> dict:
         expected[MANIFEST] = fresh['manifestSha256']
         if fresh['gitExclude']:
             expected['@git-exclude'] = fresh['gitExclude']['sha256']
-        return transact(root, manifest, payloads, 'upgrade', transaction, snapshot, expected)
+        return transact(root, manifest, payloads, 'upgrade', transaction, snapshot, expected,
+                        retired_paths=retired_excludes(old_manifest, fresh))
 
 
 REVIEWED_CONFLICTS = {
@@ -680,7 +707,8 @@ def apply_resolved(root: Path, saved: dict) -> dict:
         if fresh != saved:
             raise ValueError('Resolved upgrade plan is stale or modified')
         plan = fresh['resultPlan']
-        manifest = after_manifest(load(root), plan)
+        old_manifest = load(root)
+        manifest = after_manifest(old_manifest, plan)
         # The reviewed guard stays byte-for-byte project-customized. Record those
         # installed bytes; claiming the new distribution hash would fail audit.
         # A later upgrade still sees an unproven baseline and requires review.
@@ -703,7 +731,8 @@ def apply_resolved(root: Path, saved: dict) -> dict:
             expected['@git-exclude'] = plan['gitExclude']['sha256']
         evidence = dict(originalConflictPlanSha256=digest(encoded(fresh['originalPlan'])),
                         reviewedResolutionSha256=digest(encoded(fresh['resolution'])))
-        return transact(root, manifest, payloads, 'upgrade-resolved', transaction, snapshot, expected, evidence)
+        return transact(root, manifest, payloads, 'upgrade-resolved', transaction, snapshot, expected, evidence,
+                        retired_paths=retired_excludes(old_manifest, plan))
 
 
 def rollback(root: Path, transaction: str) -> dict:

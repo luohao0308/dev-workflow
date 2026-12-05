@@ -15,6 +15,8 @@ from workflow_config import CAPABILITY_PACKS, resolve_configuration, safe_path
 ADOPTION_DOCUMENT = 'docs/WORKFLOW-ADOPTION.md'
 ADOPTION_STATES = ('pending', 'blocked', 'ready')
 ADOPTION_STATUS_LINE = re.compile(r'^status:[ \t]*(' + '|'.join(ADOPTION_STATES) + r')[ \t]*$', re.MULTILINE)
+ADOPTION_FRONT_MATTER = re.compile(r'\A[ \t]*---[ \t]*\n(.*?)^[ \t]*---[ \t]*$', re.MULTILINE | re.DOTALL)
+ADOPTION_BODY_START = re.compile(r'^[ \t]*(?:#{2,}[ \t]|\x60{3,}|~{3,})', re.MULTILINE)
 
 
 def git(root: Path, *arguments: str) -> str | None:
@@ -30,7 +32,14 @@ def read_adoption_status(root: Path) -> str:
         path = safe_path(root, ADOPTION_DOCUMENT)
         if path.is_file():
             with path.open(encoding='utf-8-sig') as document:
-                header = document.read(16384)
+                header = document.read(16385)
+            if len(header) > 16384:
+                header = header[:header.rfind('\n') + 1]
+            if header.partition('\n')[0].strip() == '---':
+                front_matter = ADOPTION_FRONT_MATTER.match(header)
+                header = front_matter[1] if front_matter else ''
+            else:
+                header = ADOPTION_BODY_START.split(header, maxsplit=1)[0]
             match = ADOPTION_STATUS_LINE.search(header)
             if match:
                 return match[1]

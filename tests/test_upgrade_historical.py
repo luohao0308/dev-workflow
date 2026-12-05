@@ -1,4 +1,4 @@
-"""Exercise the actual local v0.8.0 distribution, without synthetic old sources."""
+"""Exercise actual historical distributions, without synthetic old sources."""
 import io
 import json
 import os
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-ENV = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'DEV_WORKFLOW_NON_INTERACTIVE': '1'}
+ENV = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'DEV_WORKFLOW_NON_INTERACTIVE': '1', 'PYTHONUTF8': '1'}
 CORE_START = b'<!-- AI-WORKFLOW:CORE:START -->'
 CORE_END = b'<!-- AI-WORKFLOW:CORE:END -->'
 
@@ -22,8 +22,8 @@ def snapshot(root):
             for path in root.rglob('*') if path.is_file() and not path.is_symlink()}
 
 
-def archive_baseline(destination):
-    result = subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', 'v0.8.0'],
+def archive_baseline(destination, tag='v0.8.0'):
+    result = subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', tag],
                             capture_output=True, env=ENV)
     if result.returncode:
         raise AssertionError(result.stderr.decode('utf-8', errors='replace'))
@@ -52,11 +52,77 @@ def archive_baseline(destination):
 def outside_core(data):
     start = data.index(CORE_START)
     finish = data.index(CORE_END) + len(CORE_END)
+    if data[finish:finish + 2] == b'\r\n':
+        finish += 2
+    elif data[finish:finish + 1] == b'\n':
+        finish += 1
     return data[:start], data[finish:]
 
 
-@unittest.skipIf(os.name == 'nt', 'v0.8.0 Bash archive fixtures run on Linux/macOS')
 class HistoricalUpgradeTests(unittest.TestCase):
+    def test_v014_all_packs_upgrade_and_rollback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            baseline = root / 'v0.14.0'
+            archive_baseline(baseline, 'v0.14.0')
+            target = root / 'project'
+            target.mkdir()
+
+            def run(*args):
+                result = subprocess.run([*map(str, args)], capture_output=True, encoding='utf-8', env=ENV)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
+
+            run('git', '-C', target, 'init', '-q')
+            agents = target / 'AGENTS.md'
+            agents.write_bytes(b'# Project rules\r\n\r\nKeep this preamble.\r\n')
+            if os.name == 'nt':
+                run('pwsh', '-NoProfile', '-File', baseline / 'scripts/install.ps1',
+                    '-TargetPath', target, '-AllPacks', '-NonInteractiveInstall')
+            else:
+                run('bash', baseline / 'scripts/install.sh', '--target', target, '--all-packs', '--non-interactive')
+            agents.write_bytes(agents.read_bytes() + b'\nKeep this trailing rule.\n')
+            legacy = target / 'scripts/deployment_execute.py'
+            legacy.write_bytes(legacy.read_bytes() + b'\n# Local deployment customization\n')
+            excludes = target / '.git/info/exclude'
+            user_override = b'!/scripts/release_execute.py\n'
+            excludes.write_bytes(excludes.read_bytes() + user_override)
+            manifest = target / '.dev-workflow/manifest.json'
+            before = snapshot(target)
+            old_manifest = json.loads(manifest.read_bytes())
+            command = (sys.executable, ROOT / 'scripts/upgrade.py')
+            plan_path = root / 'plan.json'
+            run(*command, 'plan', '--target', target, '--baseline', baseline, '--output', plan_path)
+            plan = json.loads(plan_path.read_bytes())
+            self.assertTrue(plan['ready'], plan['conflicts'])
+            retired = {row['path'] for row in plan['entries'] if row['action'] == 'retire'}
+            self.assertIn('scripts/deployment_execute.py', retired)
+            self.assertIn('scripts/release_execute.py', retired)
+            self.assertEqual(snapshot(target), before)
+
+            applied = json.loads(run(*command, 'apply', '--target', target, '--plan', plan_path))
+            new_manifest = json.loads(manifest.read_bytes())
+            self.assertEqual(new_manifest['workflowVersion'], '0.15.0')
+            for key in ('installedPacks', 'enabledCapabilities', 'gitPolicy', 'onboarding'):
+                self.assertEqual(old_manifest[key], new_manifest[key])
+            self.assertEqual(outside_core(agents.read_bytes()), outside_core(before['AGENTS.md']))
+            self.assertTrue(retired.isdisjoint(row['path'] for row in new_manifest['files']))
+            for path in retired:
+                self.assertEqual((target / path).read_bytes(), before[path])
+            run('git', '-C', target, 'check-ignore', '--', 'scripts/deployment_execute.py')
+            self.assertTrue(excludes.read_bytes().endswith(user_override))
+            release_ignore = subprocess.run(['git', '-C', str(target), 'check-ignore', '--', 'scripts/release_execute.py'],
+                                            capture_output=True, env=ENV)
+            self.assertEqual(release_ignore.returncode, 1)
+            run(sys.executable, ROOT / 'scripts/workflow.py', 'install', '--target', target,
+                '--dry-run', '--non-interactive')
+            run(*command, 'plan', '--target', target, '--output', root / 'second-plan.json')
+            self.assertTrue(json.loads((root / 'second-plan.json').read_bytes())['ready'])
+            run(*command, 'rollback', '--target', target, '--transaction', applied['transaction'])
+            self.assertEqual({name: data for name, data in snapshot(target).items()
+                              if not name.startswith('.dev-workflow/upgrades/')}, before)
+
+    @unittest.skipIf(os.name == 'nt', 'v0.8.0 Bash archive fixtures run on Linux/macOS')
     def test_historical_upgrade_preserves_and_rejects_conflicting_runtime_helper(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -85,6 +151,7 @@ class HistoricalUpgradeTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(snapshot(target), before)
 
+    @unittest.skipIf(os.name == 'nt', 'v0.8.0 Bash archive fixtures run on Linux/macOS')
     def test_local_v080_archive_upgrades_and_rolls_back_preserving_project_data(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

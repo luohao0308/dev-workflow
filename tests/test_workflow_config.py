@@ -248,11 +248,34 @@ class ConfigurationTests(unittest.TestCase):
         self.assertFalse(any(item['code'].startswith('onboarding.') for item in report['issues']))
 
     def test_doctor_ignores_unrecognized_adoption_status_lines(self):
+        from dev_workflow.primitives import parse_header_field
+
         adoption = self.root / 'docs' / 'WORKFLOW-ADOPTION.md'
         adoption.parent.mkdir()
-        adoption.write_text('status: draft\nstatus: pending\n', encoding='utf-8')
+        text = 'status: draft\nstatus: pending\n'
+        adoption.write_text(text, encoding='utf-8')
         self.write(self.manifest, self.original | {'onboarding': {'status': 'pending'}})
         self.assertEqual(doctor.check(self.root)['onboarding']['status'], 'pending')
+        self.assertEqual(parse_header_field(text, 'status', set(doctor.ADOPTION_STATES)), 'pending')
+
+    def test_doctor_does_not_read_adoption_status_from_examples(self):
+        from dev_workflow.primitives import parse_header_field
+
+        adoption = self.root / 'docs' / 'WORKFLOW-ADOPTION.md'
+        adoption.parent.mkdir()
+        self.write(self.manifest, self.original | {'onboarding': {'status': 'ready'}})
+        for body in (
+            '# Adoption\n\n## Example\n\nstatus: ready\n',
+            '# Adoption\n\n```yaml\nstatus: ready\n```\n',
+            '---\nworkflow: dev-workflow\n---\nstatus: ready\n',
+            '---\nstatus: ready\n',
+        ):
+            with self.subTest(body=body):
+                adoption.write_bytes(body.replace('\n', '\r\n').encode('utf-8-sig'))
+                report = doctor.check(self.root)
+                self.assertEqual(report['onboarding']['status'], 'unknown')
+                self.assertIn('onboarding.unverified', {issue['code'] for issue in report['issues']})
+                self.assertIsNone(parse_header_field(body, 'status', set(doctor.ADOPTION_STATES)))
 
     def test_doctor_detects_local_baseline_divergence(self):
         def git(*args):
