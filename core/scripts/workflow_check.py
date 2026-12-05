@@ -15,7 +15,7 @@ from workflow_config import CAPABILITY_PACKS, resolve_configuration, safe_path
 ADOPTION_DOCUMENT = 'docs/WORKFLOW-ADOPTION.md'
 ADOPTION_STATES = ('pending', 'blocked', 'ready')
 ADOPTION_STATUS_LINE = re.compile(r'^status:[ \t]*(' + '|'.join(ADOPTION_STATES) + r')[ \t]*$', re.MULTILINE)
-ADOPTION_FRONT_MATTER = re.compile(r'\A---[ \t]*\n(.*?)^---[ \t]*$', re.MULTILINE | re.DOTALL)
+ADOPTION_FRONT_MATTER = re.compile(r'\A[ \t]*---[ \t]*\n(.*?)^[ \t]*---[ \t]*$', re.MULTILINE | re.DOTALL)
 ADOPTION_BODY_START = re.compile(r'^[ \t]*(?:#{2,}[ \t]|\x60{3,}|~{3,})', re.MULTILINE)
 
 

@@ -286,19 +286,13 @@ def exclude_info(root: Path, manifest: dict, retired_paths: tuple[str, ...] = ()
             end += 1
         elif end != len(before):
             raise ValueError('Inline Git exclude marker is invalid')
-        after = before[:start] + managed + before[end:]
+        # Move existing exclusions out of the managed block, before any following
+        # user rules, so retiring workflow ownership preserves ignore precedence.
+        retired_patterns = {('/' + escape(prefix + name)).encode('utf-8') for name in retired_paths}
+        retained = [line for line in before[start:end].splitlines() if line in retired_patterns]
+        after = before[:start] + managed + b''.join(line + newline for line in retained) + before[end:]
     else:
         after = before + (newline if before and not before.endswith(b'\n') else b'') + managed
-    if retired_paths:
-        # These files are now project-owned, so keep their old local exclusions outside
-        # the managed block. Reinstallation and uninstall leave those exclusions alone.
-        outside = set(after.replace(managed, b'', 1).splitlines())
-        retained = [('/' + escape(prefix + name)).encode('utf-8') for name in retired_paths]
-        extra = [pattern for pattern in retained if pattern not in outside]
-        if extra:
-            if not after.endswith(b'\n'):
-                after += newline
-            after += newline.join(extra) + newline
     return path, before, after
 
 
@@ -459,6 +453,13 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
     return plan, output
 
 
+def retired_excludes(before: dict, plan: dict) -> tuple[str, ...]:
+    retired = {row['path'] for row in plan['entries'] if row['action'] == 'retire'}
+    return tuple(sorted(entry['path'] for entry in before['files']
+                        if entry['path'] in retired and entry['action'] == 'created'
+                        and not entry['path'].startswith('docs/operations/runbooks/')))
+
+
 def after_manifest(before: dict, plan: dict) -> dict:
     result = deepcopy(before)
     current = {entry['path']: deepcopy(entry) for entry in before['files']}
@@ -604,10 +605,6 @@ def apply(root: Path, saved: dict) -> dict:
         if not fresh['ready']:
             raise ValueError('Upgrade has conflicts; no files were changed')
         old_manifest = load(root)
-        retired = {row['path'] for row in fresh['entries'] if row['action'] == 'retire'}
-        retired_excludes = tuple(sorted(entry['path'] for entry in old_manifest['files']
-                                        if entry['path'] in retired and entry['action'] == 'created'
-                                        and not entry['path'].startswith('docs/operations/runbooks/')))
         manifest = after_manifest(old_manifest, fresh)
         snapshot = inventory(SOURCE, manifest['installedPacks'])
         if version(SOURCE) != fresh['toVersion'] or any(digest(snapshot[row['path']][1]) != row['nextBaselineSha256'] for row in fresh['entries'] if row['path'] in snapshot):
@@ -619,7 +616,7 @@ def apply(root: Path, saved: dict) -> dict:
         if fresh['gitExclude']:
             expected['@git-exclude'] = fresh['gitExclude']['sha256']
         return transact(root, manifest, payloads, 'upgrade', transaction, snapshot, expected,
-                        retired_paths=retired_excludes)
+                        retired_paths=retired_excludes(old_manifest, fresh))
 
 
 REVIEWED_CONFLICTS = {
@@ -710,7 +707,8 @@ def apply_resolved(root: Path, saved: dict) -> dict:
         if fresh != saved:
             raise ValueError('Resolved upgrade plan is stale or modified')
         plan = fresh['resultPlan']
-        manifest = after_manifest(load(root), plan)
+        old_manifest = load(root)
+        manifest = after_manifest(old_manifest, plan)
         # The reviewed guard stays byte-for-byte project-customized. Record those
         # installed bytes; claiming the new distribution hash would fail audit.
         # A later upgrade still sees an unproven baseline and requires review.
@@ -733,7 +731,8 @@ def apply_resolved(root: Path, saved: dict) -> dict:
             expected['@git-exclude'] = plan['gitExclude']['sha256']
         evidence = dict(originalConflictPlanSha256=digest(encoded(fresh['originalPlan'])),
                         reviewedResolutionSha256=digest(encoded(fresh['resolution'])))
-        return transact(root, manifest, payloads, 'upgrade-resolved', transaction, snapshot, expected, evidence)
+        return transact(root, manifest, payloads, 'upgrade-resolved', transaction, snapshot, expected, evidence,
+                        retired_paths=retired_excludes(old_manifest, plan))
 
 
 def rollback(root: Path, transaction: str) -> dict:

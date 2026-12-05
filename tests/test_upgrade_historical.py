@@ -52,6 +52,10 @@ def archive_baseline(destination, tag='v0.8.0'):
 def outside_core(data):
     start = data.index(CORE_START)
     finish = data.index(CORE_END) + len(CORE_END)
+    if data[finish:finish + 2] == b'\r\n':
+        finish += 2
+    elif data[finish:finish + 1] == b'\n':
+        finish += 1
     return data[:start], data[finish:]
 
 
@@ -80,6 +84,9 @@ class HistoricalUpgradeTests(unittest.TestCase):
             agents.write_bytes(agents.read_bytes() + b'\nKeep this trailing rule.\n')
             legacy = target / 'scripts/deployment_execute.py'
             legacy.write_bytes(legacy.read_bytes() + b'\n# Local deployment customization\n')
+            excludes = target / '.git/info/exclude'
+            user_override = b'!/scripts/release_execute.py\n'
+            excludes.write_bytes(excludes.read_bytes() + user_override)
             manifest = target / '.dev-workflow/manifest.json'
             before = snapshot(target)
             old_manifest = json.loads(manifest.read_bytes())
@@ -103,6 +110,10 @@ class HistoricalUpgradeTests(unittest.TestCase):
             for path in retired:
                 self.assertEqual((target / path).read_bytes(), before[path])
             run('git', '-C', target, 'check-ignore', '--', 'scripts/deployment_execute.py')
+            self.assertTrue(excludes.read_bytes().endswith(user_override))
+            release_ignore = subprocess.run(['git', '-C', str(target), 'check-ignore', '--', 'scripts/release_execute.py'],
+                                            capture_output=True, env=ENV)
+            self.assertEqual(release_ignore.returncode, 1)
             run(sys.executable, ROOT / 'scripts/workflow.py', 'install', '--target', target,
                 '--dry-run', '--non-interactive')
             run(*command, 'plan', '--target', target, '--output', root / 'second-plan.json')

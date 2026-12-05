@@ -248,11 +248,15 @@ class ConfigurationTests(unittest.TestCase):
         self.assertFalse(any(item['code'].startswith('onboarding.') for item in report['issues']))
 
     def test_doctor_ignores_unrecognized_adoption_status_lines(self):
+        from dev_workflow.primitives import parse_header_field
+
         adoption = self.root / 'docs' / 'WORKFLOW-ADOPTION.md'
         adoption.parent.mkdir()
-        adoption.write_text('status: draft\nstatus: pending\n', encoding='utf-8')
+        text = 'status: draft\nstatus: pending\n'
+        adoption.write_text(text, encoding='utf-8')
         self.write(self.manifest, self.original | {'onboarding': {'status': 'pending'}})
         self.assertEqual(doctor.check(self.root)['onboarding']['status'], 'pending')
+        self.assertEqual(parse_header_field(text, 'status', set(doctor.ADOPTION_STATES)), 'pending')
 
     def test_doctor_does_not_read_adoption_status_from_examples(self):
         from dev_workflow.primitives import parse_header_field

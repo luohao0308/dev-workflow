@@ -402,5 +402,4 @@ def parse_header_field(text: str, field_name: str, allowed_values: set[str] | No
             val = match.group(1)
             if allowed_values is None or val in allowed_values:
                 return val
-            return None
     return None
