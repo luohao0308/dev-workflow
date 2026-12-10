@@ -67,6 +67,8 @@ class ReviewedUpgradeTests(unittest.TestCase):
         entries = []
         for path, decision in [('AGENTS.md', 'replace-core-block'),
                                (ADOPTION, 'replace-file'), (GUARD, 'retain')]:
+            if path not in plan['conflicts']:
+                continue
             row = rows[path]
             item = {key: row[key] for key in
                     ('path', 'beforeSha256', 'baselineSha256', 'nextBaselineSha256')}
@@ -132,11 +134,44 @@ class ReviewedUpgradeTests(unittest.TestCase):
         next_plan = self.cli('plan', '--target', self.target, '--output', self.plan_path)
         self.assertEqual(next_plan.returncode, 0, next_plan.stdout + next_plan.stderr)
         subsequent = json.loads(self.plan_path.read_text())
-        self.assertIn(GUARD, subsequent['conflicts'])
+        self.assertEqual(subsequent['conflicts'], [GUARD])
+        self.apply(success=False)
+        self.resolve(self.resolution(subsequent) | {'entries': []}, success=False)
+        resolved.unlink()
+        renewed = self.resolve(self.resolution(subsequent))
+        next_result = self.cli('apply-resolved', '--target', self.target, '--plan', renewed)
+        self.assertEqual(next_result.returncode, 0, next_result.stdout + next_result.stderr)
+        self.assertEqual(self.manifest()['workflowVersion'], '1.0.0')
+        self.assertEqual(self.manifest()['gitPolicy'], permissions)
+        self.assertEqual((self.target / GUARD).read_bytes(), before[GUARD])
+        self.assertEqual(self.rollback(json.loads(next_result.stdout)['transaction']).returncode, 0)
         rollback = self.rollback(transaction)
         self.assertEqual(rollback.returncode, 0, rollback.stdout + rollback.stderr)
         for name, data in before.items():
             self.assertEqual(support.snapshot(self.target).get(name), data, name)
+
+    def test_guard_renewal_rejects_removed_or_reassigned_distribution_guard(self):
+        first = self.resolve(self.resolution(self.conflict_fixture()))
+        result = self.cli('apply-resolved', '--target', self.target, '--plan', first)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first.unlink()
+        (self.source / 'VERSION').write_text('1.0.0\n')
+        guard = self.source / 'core' / GUARD
+        moved = self.source / 'packs/delivery' / GUARD
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        guard.rename(moved)
+        for change in ('reassigned', 'removed'):
+            with self.subTest(change=change):
+                if change == 'removed':
+                    moved.unlink()
+                self.plan_path.unlink()
+                plan = self.cli('plan', '--target', self.target, '--output', self.plan_path)
+                self.assertEqual(plan.returncode, 0, plan.stderr)
+                saved = json.loads(self.plan_path.read_bytes())
+                self.assertEqual(saved['conflicts'], [GUARD])
+                rejected = self.resolve(self.resolution(saved), success=False)
+                self.assertIn('belong to Core', rejected.stderr)
+                self.assertFalse(first.exists())
 
     def test_resolution_rejects_missing_extra_unknown_and_modified_conflict_binding(self):
         plan = self.conflict_fixture()

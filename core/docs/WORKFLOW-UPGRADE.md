@@ -15,7 +15,7 @@ python3 /new-dev-workflow/scripts/upgrade.py apply --target /project --plan /tmp
 
 ### 受审阅冲突的独立解析事务
 
-`apply` 始终拒绝冲突。对于旧 Core 来源无法证明、项目接入记录文本重叠、定制 `delivery_guard.py` 必须原样保留这**三种同时出现**的冲突，维护者可在项目和分发目录之外准备审阅文件，再生成独立解析计划：
+`apply` 始终拒绝冲突。维护者可以审阅两种计划。旧 Core、接入记录和定制 guard 同时冲突时，提供三项审阅决定。只有此前已审阅保留的 guard 冲突时，工具先核对现有文件和旧分发的双哈希，再要求一项新的 `retain` 审阅决定。在项目和分发目录之外准备审阅文件，再生成独立解析计划。
 
 ```sh
 python3 /new-dev-workflow/scripts/upgrade.py resolve-plan --target /project --plan /outside/upgrade-plan.json --resolution /outside/reviewed-resolution.json --output /outside/resolved-plan.json
@@ -38,7 +38,13 @@ python3 /new-dev-workflow/scripts/upgrade.py apply-resolved --target /project --
 - 0.15.0 移除的旧 `deployment` 和 `release` 文件在计划中显示为 `retire`。应用后结束这些路径的工作流归属，文件留在项目原处，包括本地定制。原先由安装器创建并排除的路径继续由本机 `info/exclude` 排除，规则移到工作流受管区块之外。项目应按实际依赖决定保留或手动清理哪些旧文件。
 - 回退可以恢复原清单、规则和 Git 排除配置。整个迁移不会修改已启用能力或交付权限。
 
-成功后返回 transaction 标识，并在 `.dev-workflow/upgrades/<ID>/` 保存日志和新分发的原始基线快照。后续 plan 可省略 `--baseline`，使用 manifest 指向的快照；它记录分发原文，不是合并后的项目正文。快照不完整或哈希不匹配时停止，改用完整的对应版本分发目录。升级后另行安装了包时，旧快照可能缺少该包，应显式提供完整基线。
+成功后返回 transaction 标识，并在 `.dev-workflow/upgrades/<ID>/` 保存日志和新分发的原始基线快照。后续 plan 可省略 `--baseline`，使用 manifest 指向的快照。快照记录分发原文。升级后另行安装了包时，旧快照可能缺少该包。规划会报告缺少的包和已安装版本，使用 `--baseline <该版本的完整分发目录>` 重新生成计划。哈希不匹配的基线会触发冲突。
+
+### 从 0.15.0 升到 0.15.1
+
+已有 `AGENTS.md` 的项目可以用完整的 0.15.0 分发核对当初追加的 Core 区块。原文匹配时可以更新该区块，并保留区块外的项目规则。区块内的定制会进入冲突计划。
+
+新版将详细规则放在 `docs/WORKFLOW-CORE-REFERENCE.md`。项目已有同名文件且内容不同时，先把项目自己的规则移到合适位置，再重新规划。定制交付 guard 仍需按上面的审阅流程核验，旧版和新版都必须将它归入 Core。
 
 ## 回退与中断恢复
 

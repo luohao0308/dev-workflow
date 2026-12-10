@@ -24,6 +24,9 @@ for directory in ('src', 'core/scripts', 'packs', 'scripts', 'tests'):
         ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 PYTHON
 
+printf '== Core context budget ==\n'
+python3 -m dev_workflow budget check --repo "$repo_root/core" --strict
+
 printf '== Python unit tests ==\n'
 time python3 -m unittest discover -s "$repo_root/tests" -p 'test_*.py'
 

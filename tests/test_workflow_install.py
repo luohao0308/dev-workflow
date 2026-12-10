@@ -35,6 +35,19 @@ class ConfigInstallTests(unittest.TestCase):
     def declaration(self):
         return dict(schemaVersion=1, enabledCapabilities=['release'], commands={}, documents={}, extensions={'release': {'strategy': 'commit-sha'}})
 
+    def test_core_reference_collision_is_rejected_before_install(self):
+        rel = 'docs/WORKFLOW-CORE-REFERENCE.md'
+        path = self.root / rel
+        path.parent.mkdir()
+        path.write_text('Project reference\n')
+        before = self.snapshot()
+        self.assertIn(rel, self.install(ok=False).stderr)
+        self.assertEqual(self.snapshot(), before)
+        stock = (ROOT / 'core' / rel).read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        path.write_bytes(stock)
+        self.install()
+        self.assertEqual(path.read_bytes(), stock)
+
     def test_adopted_installer_updates_configuration_and_preserves_policy(self):
         self.install('--packs', 'release')
         project = self.root / 'workflow.config.json'
@@ -71,6 +84,26 @@ class ConfigInstallTests(unittest.TestCase):
         self.assertIsNone(manifest.get('projectConfiguration'))
         self.cfg('adopt')
         self.assertEqual(json.loads((self.root / '.dev-workflow/manifest.json').read_text())['enabledCapabilities'], ['release'])
+
+    def test_adding_a_pack_preserves_the_complete_existing_git_policy(self):
+        self.install('--packs', 'delivery')
+        path = self.root / '.dev-workflow/manifest.json'
+        manifest = json.loads(path.read_text())
+        policy = manifest['gitPolicy']
+        policy.update(independentReviewRequired=True, directProtectedBranchPushAllowed=False)
+        policy['reviewNotes'] = {'团队': 'first\u2028second\u0085third'}
+        path.write_text(json.dumps(manifest))
+
+        self.install('--packs', 'delivery,delivery-cicd')
+        updated = json.loads(path.read_text())
+        self.assertIn('delivery-cicd', updated['installedPacks'])
+        self.assertEqual(updated['gitPolicy'], policy)
+        result = subprocess.run(
+            ['bash', str(ROOT / 'scripts/uninstall.sh'), '--target', str(self.root), '--packs', 'delivery-cicd'],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(path.read_text())['gitPolicy'], policy)
 
     def test_all_packs_never_installs_skills_or_active_project_configuration(self):
         self.install('--all-packs')
