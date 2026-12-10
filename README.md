@@ -379,7 +379,7 @@ bash ./scripts/uninstall.sh \
 - 已有 `AGENTS.md` 会保留原内容，只追加带稳定标记的通用核心区块。
 - 已经存在通用核心标记时保持不变，重复安装具有幂等性。
 - `-DryRun` / `--dry-run` 只输出将创建、追加或跳过的文件，不写入目标项目。
-- 首次安装会创建 `.dev-workflow/manifest.json`；重复安装会保留安装时间，合并已安装流程包并更新版本信息。
+- 首次安装会创建 `.dev-workflow/manifest.json`；同版本重复安装会保留安装时间并合并流程包。已有 schema 5 清单的项目跨版本加包时，先用新版分发的 `upgrade.py plan` 和 `apply` 完成升级，再运行安装器。
 - manifest 的 `gitPolicy` 分别记录 push、PR 创建/更新和远端 PR merge 的 `manual|auto` 模式与 `user|ai` 执行角色；缺失时按 `manual + user`。`auto` 只允许与 `ai` 组合，本地 `git merge` 不属于远端 merge 权限。
 - `pullRequestRequired`、`ciRequired` 默认为 `true`；`forcePushAllowed`、`deleteAllowed` 固定为 `false`，`privilegedOperationsDefault` 固定为 `deny`。
 - 修改持久权限策略本身始终需要人工确认，不能由现有权限推导，并记录 `policyChangedAt` / `policyChangedBy`。一次性授权必须绑定 `repo + remote + remote URL + operation + source ref + target ref + exact SHA + expiry + maxUses`，不改变 manifest，也不授权其他目标或后续操作。
@@ -470,7 +470,7 @@ python3 scripts/upgrade.py rollback --target /project --transaction TRANSACTION_
 
 计划输出须在项目和新旧分发目录之外。未知基线、文本冲突或已修改的交付权限脚本会阻止整份计划应用。升级保留项目配置、执行权限和 Core 区块外内容，回退拒绝覆盖后续用户修改。旧安装器的重复安装不替代规则升级；升级后的版本切换须继续使用升级引擎。完整恢复、文档移交和兼容边界见 [升级指南](core/docs/WORKFLOW-UPGRADE.md)。
 
-从旧版新增 `feature-catalog` 时，把它加入 `-Packs` / `--packs` 即可安装通用资产；随后在目标项目运行 `--init`、填写项目事实、`--generate` 和 `--check`。schema 1/2/3/4 manifest 会升级到 schema 5；schema 1 中无法证明由旧安装器创建的普通文件，以及升级时模板内容已变化的旧 `created` 文件，会记录为 `legacy`。若旧 manifest 不是由 `dev-workflow` 管理，安装器会停止并要求先处理冲突。
+完成版本升级后新增 `feature-catalog` 时，把它加入 `-Packs` / `--packs` 即可安装通用资产；随后在目标项目运行 `--init`、填写项目事实、`--generate` 和 `--check`。schema 1/2/3/4 manifest 会升级到 schema 5；schema 1 中无法证明由旧安装器创建的普通文件，以及升级时模板内容已变化的旧 `created` 文件，会记录为 `legacy`。若旧 manifest 不是由 `dev-workflow` 管理，安装器会停止并要求先处理冲突。
 
 ## 不包含的内容
 

@@ -1,13 +1,13 @@
 """Exercise adopted configuration through the actual Bash distribution tools."""
 import json
-import io
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
+
+from tests.test_upgrade_historical import archive_baseline, outside_core
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -140,34 +140,30 @@ class ConfigInstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('scripts/workflow_check.py', result.stdout)
 
-    def test_published_v070_can_add_new_tools_without_overwriting_rules(self):
-        archive = subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', 'v0.7.0',
-                                  'core', 'packs', 'scripts', 'VERSION'], capture_output=True)
-        self.assertEqual(archive.returncode, 0, 'Compatibility fixture requires local v0.7.0 tag; CI checks out full history.')
+    def test_published_v070_can_upgrade_then_add_new_tools(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory).resolve()
-            with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode='r:') as content:
-                for member in content.getmembers():
-                    destination = source / member.name
-                    self.assertTrue(destination.resolve().is_relative_to(source))
-                    if member.isdir():
-                        destination.mkdir(parents=True, exist_ok=True)
-                    else:
-                        self.assertTrue(member.isfile(), 'Unexpected link in historical fixture')
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        destination.write_bytes(content.extractfile(member).read())
-                        destination.chmod(member.mode)
+            workspace = Path(directory).resolve()
+            source = workspace / 'v0.7.0'
+            archive_baseline(source, 'v0.7.0')
             old = subprocess.run(['bash', str(source / 'scripts/install.sh'), '--target', str(self.root)],
                                  capture_output=True, text=True, env=self.env)
             self.assertEqual(old.returncode, 0, old.stdout + old.stderr)
-        before = (self.root / 'AGENTS.md').read_bytes()
-        previous = json.loads((self.root / '.dev-workflow/manifest.json').read_text())
-        self.assertEqual(previous['workflowVersion'], '0.7.0')
+            agents = self.root / 'AGENTS.md'
+            agents.write_bytes(agents.read_bytes() + b'\nProject-specific instructions.\n')
+            before = agents.read_bytes()
+            previous = json.loads((self.root / '.dev-workflow/manifest.json').read_text())
+            self.assertEqual(previous['workflowVersion'], '0.7.0')
+            plan = workspace / 'upgrade.json'
+            upgrade = [sys.executable, str(ROOT / 'scripts/upgrade.py')]
+            for args in (['plan', '--baseline', source, '--output', plan], ['apply', '--plan', plan]):
+                result = subprocess.run([*upgrade, *args, '--target', self.root],
+                                        capture_output=True, text=True, env=self.env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.install('--packs', 'release')
         current = json.loads((self.root / '.dev-workflow/manifest.json').read_text())
         self.assertEqual(current['workflowVersion'], (ROOT / 'VERSION').read_text().strip())
         self.assertNotEqual(current['workflowVersion'], previous['workflowVersion'])
-        self.assertEqual((self.root / 'AGENTS.md').read_bytes(), before)
+        self.assertEqual(outside_core(agents.read_bytes()), outside_core(before))
         self.assertEqual(current['gitPolicy'], previous['gitPolicy'])
         self.assertTrue((self.root / 'scripts/workflow_check.py').is_file())
         self.assertTrue((self.root / 'scripts/release_prepare.py').is_file())

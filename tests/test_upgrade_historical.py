@@ -60,6 +60,44 @@ def outside_core(data):
 
 
 class HistoricalUpgradeTests(unittest.TestCase):
+    def test_cross_version_install_preserves_baseline_until_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            baseline = root / 'v0.15.0'
+            archive_baseline(baseline, '013f0207429b116083bcec012ba8d87fc8246991')
+            target = root / 'project'
+            target.mkdir()
+            subprocess.run(['git', '-C', target, 'init', '-q'], check=True)
+            def install(source, *options):
+                return subprocess.run([sys.executable, source / 'scripts/workflow.py', 'install',
+                                       '--target', target, '--non-interactive', *options],
+                                      capture_output=True, text=True, encoding='utf-8', env=ENV)
+
+            first = install(baseline)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            before = snapshot(target)
+            for args in ((), ('--packs', 'delivery-cicd'), ('--all-packs', '--dry-run')):
+                with self.subTest(args=args):
+                    refused = install(ROOT, *args)
+                    self.assertNotEqual(refused.returncode, 0)
+                    self.assertIn('upgrade.py', refused.stderr)
+                    self.assertIn('0.15.0', refused.stderr)
+                    self.assertEqual(snapshot(target), before)
+
+            plan = root / 'plan.json'
+            upgrade = [sys.executable, ROOT / 'scripts/upgrade.py']
+            subprocess.run([*upgrade, 'plan', '--target', target, '--baseline', baseline, '--output', plan],
+                           check=True, capture_output=True, env=ENV)
+            subprocess.run([*upgrade, 'apply', '--target', target, '--plan', plan],
+                           check=True, capture_output=True, env=ENV)
+            added = install(ROOT, '--packs', 'delivery-cicd')
+            self.assertEqual(added.returncode, 0, added.stderr)
+            manifest = json.loads((target / '.dev-workflow/manifest.json').read_bytes())
+            self.assertIn('delivery-cicd', manifest['installedPacks'])
+            self.assertEqual(manifest['workflowVersion'], (ROOT / 'VERSION').read_text().strip())
+            self.assertEqual((target / 'AGENTS.md').read_text(encoding='utf-8'),
+                             (ROOT / 'core/AGENTS.md').read_text(encoding='utf-8'))
+
     def test_v015_patch_upgrade_checks_appended_core_against_old_distribution(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
