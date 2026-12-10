@@ -551,6 +551,12 @@ def install_workflow(
         if not isinstance(ov, str) or not SEMVER_RE.fullmatch(ov):
             raise WorkflowError(ErrorCode.INVALID_MANIFEST, "现有 manifest workflowVersion 无效")
         old_version = ov
+        if existing_schema == 5 and old_version != workflow_version:
+            raise WorkflowError(
+                ErrorCode.UPGRADE_CONFLICT,
+                f"项目已安装 {old_version}，当前分发为 {workflow_version}。请先用 upgrade.py plan "
+                f"--baseline <{old_version} 的完整分发目录> 规划并用 upgrade.py apply 完成升级，再运行安装器。",
+            )
         raw_packs = existing_manifest.get("installedPacks")
         if (
             not isinstance(raw_packs, list)

@@ -310,8 +310,10 @@ def check(root: Path, operation: str | None = None) -> dict:
     if operation in ('install', 'uninstall'):
         if path_at(root, '.dev-workflow/configuration.lock').exists():
             raise ValueError('Configuration is locked; resolve it before changing lifecycle state')
-        if state and manifest['workflowVersion'] != version(SOURCE):
-            raise ValueError('Use upgrade.py plan/apply before changing an upgrade-managed installation version')
+        installed_version = manifest['workflowVersion']
+        if (state or operation == 'install') and installed_version != version(SOURCE):
+            raise ValueError(f'Installed workflow version is {installed_version}. Use upgrade.py plan '
+                             f'--baseline <complete {installed_version} distribution> and upgrade.py apply first.')
     core = state.get('coreBlock')
     warnings = []
     core_report = core
