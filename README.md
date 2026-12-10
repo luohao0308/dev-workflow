@@ -29,7 +29,7 @@
 
 ## 日常怎么用？（纯对话驱动，无需手动敲命令）
 
-接入完成后，你**完全不需要背诵或手敲下面任何脚本命令**——目标项目自带的 `AGENTS.md` 已内置**自然语言意图路由表**，你只需在聊天框里像平时说话一样告诉 AI，AI 就会自动在后台调用对应工具并用大白话向你汇报：
+接入完成后，你**完全不需要背诵或手敲下面任何脚本命令**——目标项目的 `AGENTS.md` 会指引 AI 按需读取 **Core 参考中的自然语言意图路由表**，你只需在聊天框里像平时说话一样告诉 AI，AI 就会自动在后台调用对应工具并用大白话向你汇报：
 
 - **“帮我体检一下项目 / 看看文档是不是太长太乱了”** → AI 自动检查配置、分支差异、文档 Token 肥胖度与过期上下文。
 - **“这个功能做完了，帮我收个尾，顺便把旧任务归档一下”** → AI 自动更新状态，并将已勾选完成的旧任务收进 `docs/archive/` 档案室。
@@ -452,7 +452,11 @@ tag/Release、package/image publish、deploy、migration/backfill、rollback、t
 
 ## 版本与升级
 
-分发仓库的版本写在 `VERSION`。安装器与 manifest、授权、个人记忆、任务上下文和临时日志按策略只用于本机，不应提交到 Git；团队共享的项目 Runbook、架构、契约、设计、部署配置仍属于源仓库内容。安装器以本地 `info/exclude` 区分两类内容，其他电脑或新 clone 必须重新安装并完成接入。`info/exclude` 无法阻止已跟踪的宿主文件或其新增区块被提交；strict audit 遇到这种情况必须失败，并要求人工处理 Git 索引、项目规则或安装冲突后再交付。manifest 只约束当前机器，required checks 和 environment approval 等平台门禁按项目需要配置。
+分发仓库的版本写在 `VERSION`。安装器与 manifest、授权、个人记忆、任务上下文和临时日志按策略只用于本机，不应提交到 Git；团队共享的项目 Runbook、架构、契约、设计、部署配置仍属于源仓库内容。安装器以本地 `info/exclude` 区分两类内容，其他电脑或新 clone 必须重新安装并完成接入。manifest 只约束当前机器，required checks 和 environment approval 等平台门禁按项目需要配置。
+
+团队可在严格审计时逐个声明已跟踪的共享文件，使用可重复的 `--shared-path PATH`（PowerShell 为 `-SharedPath` 路径数组）。支持 `AGENTS.md`、`docs/TASKS.md`、`docs/working-context/TEMPLATE.md` 和 `docs/工作日志/TEMPLATE.md`。审计检查工作区和 Git 索引中的受管 Core 区块与空白模板。任务板内容由团队维护。其他意外跟踪的受管文件继续触发严格审计告警。
+
+对于已审阅保留的定制 guard，可从团队审阅记录独立传入 `--reviewed-guard-sha256 SHA256`（PowerShell 为 `-ReviewedGuardSha256`）。审计核对分发和安装内容的哈希，再核对审阅哈希。三者通过时输出说明，内容或审阅哈希不一致时失败。
 
 S4 新增分发端升级引擎（Python 3.10+），只处理目标 manifest 已安装的 Core 与流程包。首次升级须提供可验证的原版本分发目录；之后可复用成功升级保存的原始分发快照。复杂文本合并需要 Git。先在新版分发目录执行：
 

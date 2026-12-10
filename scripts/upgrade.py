@@ -361,16 +361,29 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
     manifest = load(root)
     state = manifest.get('upgradeState') or {}
     cached = path_at(root, '.dev-workflow/upgrades/' + state['baselineSnapshot'] + '/baseline') if state.get('baselineSnapshot') else None
+    use_cached_baseline = baseline is None
+    installed_version = manifest['workflowVersion']
     if baseline is None:
         if cached is None:
-            raise ValueError('An explicit old distribution --baseline is required until a verified snapshot exists')
+            raise ValueError(f'No cached baseline for {installed_version}. '
+                             f'Pass --baseline <directory of the complete {installed_version} distribution>.')
         baseline = cached
     if ((baseline.is_relative_to(root) and baseline != cached) or SOURCE.is_relative_to(root)
             or root.is_relative_to(SOURCE) or root.is_relative_to(baseline)):
         raise ValueError('Baseline, distribution and target must be separate directories')
-    if version(baseline) != manifest['workflowVersion']:
+    if version(baseline) != installed_version:
         raise ValueError('Baseline VERSION does not match the installed version')
-    upgrading_to_015 = (manifest['workflowVersion'], version(SOURCE)) == ('0.14.0', '0.15.0')
+    if use_cached_baseline:
+        missing_packs = [pack for pack in manifest['installedPacks']
+                         if not path_at(baseline, 'packs/' + relative(pack)).is_dir()]
+        if missing_packs:
+            raise ValueError(f'Cached baseline {installed_version} is missing installed packs: {", ".join(missing_packs)}. '
+                             f'Pass --baseline <directory of the complete {installed_version} distribution>.')
+    target_version = version(SOURCE)
+    upgrading_to_015 = installed_version == '0.14.0' and target_version.startswith('0.15.')
+    verify_appended_core = upgrading_to_015 or (
+        installed_version == '0.15.0' and re.fullmatch(r'0\.15\.1(?:[-+][0-9A-Za-z.-]+)?', target_version) is not None
+    )
     old = inventory(baseline, manifest['installedPacks'])
     new = inventory(SOURCE, manifest['installedPacks'])
     existing = {e['path']: e for e in manifest['files']}
@@ -401,6 +414,22 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
             if (name == 'scripts/workflow_lock.py' and local is not None and local != incoming[1]
                     and (entry is None or entry['action'] != 'created')):
                 raise ValueError('Required workflow runtime helper collides with a project-owned file')
+            if name == 'docs/WORKFLOW-CORE-REFERENCE.md' and entry and local is None:
+                raise ValueError('Required Core reference was deleted locally')
+            if name == 'docs/WORKFLOW-CORE-REFERENCE.md' and local is not None:
+                current_text = local.replace(b'\r\n', b'\n')
+                managed = entry and entry['action'] == 'created'
+                if managed and entry['installedSha256'] != row['baselineSha256']:
+                    raise ValueError('Old Core reference baseline does not match the installation')
+                if current_text == incoming[1].replace(b'\r\n', b'\n'):
+                    row.update(action='keep', reason='Core reference matches distribution', afterSha256=digest(local))
+                else:
+                    if not managed or current_text != previous[1].replace(b'\r\n', b'\n'):
+                        raise ValueError('Core reference differs from the distribution and cannot be replaced safely')
+                    row.update(action='update', reason='Verified stock Core reference', afterSha256=digest(incoming[1]))
+                    output[name] = incoming[1]
+                entries.append(row)
+                continue
             if name in project_owned or (name != 'AGENTS.md' and entry and entry['action'] in ('preserved', 'legacy')):
                 row.update(action='keep', reason='Project-owned or unproven historical file is preserved', afterSha256=digest(local))
             elif entry is None:
@@ -418,7 +447,7 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
                     new_block = block(incoming[1])[0]
                     local_block, start, finish = block(local)
                     core_state = state.get('coreBlock')
-                    verified_append = (upgrading_to_015 and entry['action'] in {'appended', 'managed-block'}
+                    verified_append = (verify_appended_core and entry['action'] in {'appended', 'managed-block'}
                                        and local_block.replace(b'\r\n', b'\n').rstrip(b'\n')
                                        == old_block.replace(b'\r\n', b'\n').rstrip(b'\n'))
                     if not proven and not verified_append and not (core_state and core_state['version'] == manifest['workflowVersion'] and core_state['baselineSha256'] == digest(old_block)):
@@ -631,26 +660,37 @@ def reviewed_plan(root: Path, original: dict, resolution: dict) -> tuple[dict, d
     if original.get('target') != str(root) or original.get('source') != str(SOURCE) or original.get('kind') != 'workflow-upgrade-plan':
         raise ValueError('Original plan identity mismatch')
     fresh, automatic = build_plan(root, Path(original.get('baseline', '')).resolve())
-    if fresh != original or set(fresh['conflicts']) != set(REVIEWED_CONFLICTS) or len(fresh['conflicts']) != len(REVIEWED_CONFLICTS):
-        raise ValueError('Original conflict plan changed or contains unsupported conflicts')
+    conflicts = set(fresh['conflicts'])
+    manifest = load(root)
+    guard_path = 'scripts/delivery_guard.py'
+    retained = (manifest.get('upgradeState') or {}).get('reviewedRetainedGuard')
+    if conflicts == {guard_path} and retained is not None:
+        guard = next(row for row in fresh['entries'] if row['path'] == guard_path)
+        if (guard['beforeSha256'] != retained['installedSha256']
+                or guard['baselineSha256'] != retained['distributionSha256']):
+            raise ValueError('Previously reviewed guard or its old distribution baseline has changed')
+    elif conflicts != set(REVIEWED_CONFLICTS):
+        raise ValueError('Original conflict plan contains unsupported conflicts')
+    if fresh != original:
+        raise ValueError('Original conflict plan changed')
     if set(resolution) != {'schemaVersion', 'kind', 'entries'} or resolution['schemaVersion'] != 1 or resolution['kind'] != 'workflow-upgrade-resolution':
         raise ValueError('Invalid reviewed resolution format')
     choices = resolution['entries']
-    if not isinstance(choices, list) or len(choices) != len(REVIEWED_CONFLICTS):
+    if not isinstance(choices, list) or len(choices) != len(conflicts):
         raise ValueError('Resolution must cover each exact conflict once')
     choices_by_name = {}
     for choice in choices:
-        if not isinstance(choice, dict) or choice.get('path') not in REVIEWED_CONFLICTS or choice['path'] in choices_by_name:
+        if not isinstance(choice, dict) or choice.get('path') not in conflicts or choice['path'] in choices_by_name:
             raise ValueError('Unknown or duplicate reviewed conflict')
         choices_by_name[choice['path']] = choice
-    if set(choices_by_name) != set(REVIEWED_CONFLICTS):
+    if set(choices_by_name) != conflicts:
         raise ValueError('Incomplete reviewed resolution')
     resolved = deepcopy(fresh)
     payloads = dict(automatic)
-    inventory_new = inventory(SOURCE, load(root)['installedPacks'])
+    inventory_new = inventory(SOURCE, manifest['installedPacks'])
     for row in resolved['entries']:
         name = row['path']
-        if name not in REVIEWED_CONFLICTS:
+        if name not in conflicts:
             continue
         choice = choices_by_name[name]
         fields = {'path', 'decision', 'beforeSha256', 'baselineSha256', 'nextBaselineSha256'}
@@ -660,7 +700,13 @@ def reviewed_plan(root: Path, original: dict, resolution: dict) -> tuple[dict, d
         for field in ('beforeSha256', 'baselineSha256', 'nextBaselineSha256'):
             if choice.get(field) != row[field]:
                 raise ValueError('Reviewed baseline changed: ' + name)
-        if name == 'scripts/delivery_guard.py':
+        if name == guard_path:
+            installed = next((entry for entry in manifest['files'] if entry['path'] == name), None)
+            old_core = contents(path_at(Path(fresh['baseline']), 'core/' + name))
+            if (not installed or installed['source'] != 'core' or installed['action'] != 'created'
+                    or name not in inventory_new or inventory_new[name][0] != 'core'
+                    or old_core is None or digest(old_core) != row['baselineSha256']):
+                raise ValueError('Reviewed guard must belong to Core in the installation and both distributions')
             if current is None or not isinstance(choice.get('resultSha256'), str) or not HASH.fullmatch(choice['resultSha256']):
                 raise ValueError('Reviewed delivery guard must be an existing regular file')
             compile(current, name, 'exec')

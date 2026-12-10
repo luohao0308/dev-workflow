@@ -54,6 +54,13 @@ VALID_ACTORS = {"user", "ai"}
 VALID_ONBOARDING = {"pending", "ready", "blocked"}
 VALID_POLICY_ORIGINS = {"default", "user", "migration", "codex", "legacy"}
 PLACEHOLDER_RE = re.compile(r"YYYY-MM-DD|待初始化|<!--\s*(?:填写|path|command|repo/path)")
+CORE_REFERENCE = "docs/WORKFLOW-CORE-REFERENCE.md"
+SHARED_AUDIT_PATHS = {
+    "AGENTS.md": "core",
+    "docs/TASKS.md": "core",
+    "docs/working-context/TEMPLATE.md": "delivery",
+    "docs/工作日志/TEMPLATE.md": "delivery",
+}
 
 
 @dataclass(frozen=True)
@@ -150,12 +157,13 @@ def list_available_packs(dist_root: Path) -> list[str]:
 
 def render_manifest_bytes(manifest: dict[str, Any]) -> bytes:
     """Format `manifest.json` cleanly while keeping file inventory rows compact on single lines."""
+    def nested_json(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n  ")
+
     lines: list[str] = ["{"]
     lines.append(f'  "schemaVersion": {json.dumps(manifest["schemaVersion"])},')
     if "upgradeState" in manifest and manifest["upgradeState"] is not None:
-        ug_json = json.dumps(manifest["upgradeState"], ensure_ascii=False, indent=2)
-        indented = "\n".join("  " + ln if idx > 0 else ln for idx, ln in enumerate(ug_json.splitlines()))
-        lines.append(f'  "upgradeState": {indented},')
+        lines.append(f'  "upgradeState": {nested_json(manifest["upgradeState"])},')
     lines.append(f'  "managedBy": {json.dumps(manifest["managedBy"])},')
     lines.append(f'  "workflowVersion": {json.dumps(manifest["workflowVersion"])},')
 
@@ -174,31 +182,9 @@ def render_manifest_bytes(manifest: dict[str, Any]) -> bytes:
         lines.append('  "enabledCapabilities": [],')
 
     if "projectConfiguration" in manifest and manifest["projectConfiguration"] is not None:
-        pc_json = json.dumps(manifest["projectConfiguration"], ensure_ascii=False, indent=2)
-        indented_pc = "\n".join("  " + ln if idx > 0 else ln for idx, ln in enumerate(pc_json.splitlines()))
-        lines.append(f'  "projectConfiguration": {indented_pc},')
+        lines.append(f'  "projectConfiguration": {nested_json(manifest["projectConfiguration"])},')
 
-    gp = manifest["gitPolicy"]
-    lines.append('  "gitPolicy": {')
-    gp_keys = (
-        "pushMode",
-        "pushActor",
-        "mergeMode",
-        "mergeActor",
-        "pullRequestMode",
-        "pullRequestActor",
-        "pullRequestRequired",
-        "ciRequired",
-        "forcePushAllowed",
-        "privilegedOperationsDefault",
-        "deleteAllowed",
-        "policyChangedAt",
-        "policyChangedBy",
-    )
-    for idx, key in enumerate(gp_keys):
-        comma = "," if idx + 1 < len(gp_keys) else ""
-        lines.append(f"    {json.dumps(key)}: {json.dumps(gp[key], ensure_ascii=False)}{comma}")
-    lines.append("  },")
+    lines.append(f'  "gitPolicy": {nested_json(manifest["gitPolicy"])},')
 
     files = sorted(manifest["files"], key=lambda item: item["path"])
     lines.append('  "files": [')
@@ -222,7 +208,7 @@ def render_manifest_bytes(manifest: dict[str, Any]) -> bytes:
     lines.append(f'    "lastAuditAt": {json.dumps(ob.get("lastAuditAt"))}')
     lines.append("  }")
     lines.append("}")
-    return ("\n".join(lines) + "\n").encode("utf-8")
+    return ("\n".join(lines) + "\n").encode("utf-8", errors="backslashreplace")
 
 
 def _parse_csv_packs(raw_values: list[str], flag_label: str) -> list[str]:
@@ -357,6 +343,7 @@ def _check_git_tracked_paths(
     inventory: list[dict[str, Any]],
     *,
     prefix_text: str,
+    shared_paths: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Return warning messages for dev-workflow metadata or files already tracked by Git."""
     if not ctx.available:
@@ -367,7 +354,7 @@ def _check_git_tracked_paths(
         warnings.append(f"{prefix_text}.dev-workflow/")
     for entry in sorted(inventory, key=lambda item: item["path"]):
         rel = entry["path"]
-        if rel.startswith("docs/operations/runbooks/"):
+        if rel in shared_paths or rel.startswith("docs/operations/runbooks/"):
             continue
         if entry["action"] not in ("created", "appended", "managed-block"):
             continue
@@ -375,6 +362,42 @@ def _check_git_tracked_paths(
         if code == 0 and tracked_out is not None:
             warnings.append(f"{prefix_text}{rel}")
     return warnings
+
+
+def _verify_shared_path(
+    source_root: Path, target_root: Path, rel: str, inventory: dict[str, dict[str, Any]]
+) -> None:
+    owner = SHARED_AUDIT_PATHS.get(rel)
+    if owner is None or inventory.get(rel, {}).get("source") != owner:
+        raise ValueError("路径不支持声明共享或缺少有效归属")
+    target = resolve_safe_path(target_root, rel)
+    if not target.is_file():
+        raise ValueError("工作区文件缺失")
+    code, staged = _git_query(target_root, "ls-files", "--stage", "--", rel)
+    entries = staged.splitlines()
+    header = entries[0].partition("\t")[0].split() if len(entries) == 1 else []
+    if code or len(header) != 3 or header[0] not in {"100644", "100755"} or header[2] != "0":
+        raise ValueError("Git 索引中缺少已跟踪且无冲突的普通文件")
+    if rel == "docs/TASKS.md":
+        return
+
+    base = source_root / ("core" if owner == "core" else f"packs/{owner}")
+    distributed = (base / rel).read_bytes()
+    working = target.read_bytes()
+    index = subprocess.run(
+        ["git", "-C", str(target_root), "cat-file", "blob", header[1]],
+        capture_output=True,
+        timeout=15,
+        check=True,
+    ).stdout
+    if rel == "AGENTS.md":
+        distributed, working, index = (
+            extract_core_block(data.replace(b"\r\n", b"\n"))[0] for data in (distributed, working, index)
+        )
+    else:
+        distributed, working, index = (data.replace(b"\r\n", b"\n") for data in (distributed, working, index))
+    if working != distributed or index != distributed:
+        raise ValueError("工作区或 Git 索引中的受管内容与分发不一致")
 
 
 def _check_git_ignore_effective(ctx: GitExcludeContext, target_root: Path) -> list[str]:
@@ -715,6 +738,7 @@ def install_workflow(
         assert isinstance(raw_gp, dict)
         if existing_schema in (2, 3):
             base_policy = {
+                **raw_gp,
                 "pushMode": raw_gp["pushMode"],
                 "pushActor": raw_gp["pushActor"],
                 "mergeMode": raw_gp["mergeMode"],
@@ -898,6 +922,13 @@ def install_workflow(
             src_bytes = src_file.read_bytes()
             src_mode = src_file.stat().st_mode & 0o777
             src_hash = sha256_bytes(src_bytes)
+
+            if rel_posix == CORE_REFERENCE and dest_path.is_file():
+                if dest_path.read_bytes().replace(b"\r\n", b"\n") != src_bytes.replace(b"\r\n", b"\n"):
+                    raise WorkflowError(
+                        ErrorCode.INSTALL_CONFLICT,
+                        f"Core 参考与分发不一致：{rel_posix}。请检查同名文件，旧安装请使用 upgrade.py plan。",
+                    )
 
             if rel_posix == "AGENTS.md" and dest_path.is_file():
                 dest_bytes = dest_path.read_bytes()
@@ -1109,6 +1140,8 @@ def audit_workflow(
     target: Path,
     strict: bool = False,
     dist_root: Path | None = None,
+    shared_paths: tuple[str, ...] = (),
+    reviewed_guard_sha256: str | None = None,
 ) -> tuple[int, dict[str, Any], list[str]]:
     """Run read-only structural, ownership, policy, Git exclude, and onboarding audit."""
     source_root = find_distribution_root(dist_root)
@@ -1122,6 +1155,9 @@ def audit_workflow(
 
     errors: list[str] = []
     warnings: list[str] = []
+    notes: list[str] = []
+    if reviewed_guard_sha256 is not None and not SHA256_RE.fullmatch(reviewed_guard_sha256):
+        raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, "--reviewed-guard-sha256 需要 64 位小写 SHA-256。", exit_code=2)
 
     try:
         source_version = read_distribution_version(source_root)
@@ -1156,6 +1192,16 @@ def audit_workflow(
         if (not p.is_file() or is_linked(p)) and rel not in early_owned:
             errors.append(f"缺少 Core 文件：{rel}")
 
+    if CORE_REFERENCE in core_overlay_files:
+        try:
+            reference = resolve_safe_path(target_root, CORE_REFERENCE)
+            if reference.is_file() and reference.read_bytes().replace(b"\r\n", b"\n") != (
+                source_root / "core" / CORE_REFERENCE
+            ).read_bytes().replace(b"\r\n", b"\n"):
+                errors.append(f"Core 参考内容与分发不一致：{CORE_REFERENCE}")
+        except (OSError, WorkflowError) as exc:
+            errors.append(f"无法验证 Core 参考 {CORE_REFERENCE}：{exc}")
+
     agents_path = target_root / "AGENTS.md"
     if agents_path.is_file() and not is_linked(agents_path):
         try:
@@ -1168,6 +1214,7 @@ def audit_workflow(
     manifest_status = "missing"
     installed_packs: list[str] = []
     inventory_by_path: dict[str, dict[str, Any]] = {}
+    retained_guard_hash = ""
 
     if not manifest_path.is_file() or is_linked(manifest_path):
         errors.append("缺少 .dev-workflow/manifest.json。")
@@ -1277,7 +1324,16 @@ def audit_workflow(
                             errors.append(f"manifest 文件 {epath} 不属于流程源 {esource}")
 
         # Validate reviewedRetainedGuard if present
-        retained_guard_hash = ""
+        installed_guard_hash = None
+        if schema_version >= 2:
+            try:
+                guard = resolve_safe_path(target_root, "scripts/delivery_guard.py")
+                if guard.is_file():
+                    installed_guard_hash = sha256_file(guard)
+                else:
+                    errors.append("Core delivery guard 缺失：scripts/delivery_guard.py")
+            except (WorkflowError, OSError) as exc:
+                errors.append(f"无法核验 scripts/delivery_guard.py：{exc}")
         retained_dist_hash = ""
         ug = manifest.get("upgradeState")
         if isinstance(ug, dict) and "reviewedRetainedGuard" in ug and ug["reviewedRetainedGuard"] is not None:
@@ -1294,8 +1350,6 @@ def audit_workflow(
             else:
                 g_entry = inventory_by_path.get("scripts/delivery_guard.py")
                 src_g_hash = sha256_file(source_root / "core" / "scripts" / "delivery_guard.py")
-                tgt_g_path = target_root / "scripts" / "delivery_guard.py"
-                tgt_g_hash = sha256_file(tgt_g_path) if tgt_g_path.is_file() and not is_linked(tgt_g_path) else ""
                 if (
                     g_entry is None
                     or g_entry["source"] != "core"
@@ -1303,7 +1357,7 @@ def audit_workflow(
                     or g_entry["installedSha256"] != rg["installedSha256"]
                 ):
                     errors.append("manifest reviewedRetainedGuard 与已安装 Core guard 不一致。")
-                elif src_g_hash != rg["distributionSha256"] or tgt_g_hash != rg["installedSha256"]:
+                elif src_g_hash != rg["distributionSha256"] or installed_guard_hash != rg["installedSha256"]:
                     errors.append("manifest reviewedRetainedGuard 的来源或已安装内容哈希不一致。")
                 else:
                     retained_guard_hash = rg["installedSha256"]
@@ -1322,18 +1376,16 @@ def audit_workflow(
                         if src_h != retained_dist_hash:
                             errors.append(f"reviewedRetainedGuard 流程源哈希不一致：{epath}")
                         else:
-                            warnings.append("Core delivery guard 已明确审阅并保留定制内容。")
+                            messages = notes if reviewed_guard_sha256 == retained_guard_hash else warnings
+                            messages.append("Core delivery guard 已明确审阅并保留定制内容。")
                     elif entry["installedSha256"] != src_h:
                         errors.append(f"manifest created 文件哈希与流程源不一致：{epath}")
 
         if schema_version >= 2:
             g_entry = inventory_by_path.get("scripts/delivery_guard.py")
-            tgt_guard = target_root / "scripts" / "delivery_guard.py"
             if g_entry is None or g_entry["source"] != "core" or g_entry["action"] != "created":
                 errors.append("Core delivery guard 缺少可信的 created 文件归属。")
-            elif not tgt_guard.is_file() or is_linked(tgt_guard):
-                errors.append("Core delivery guard 缺失：scripts/delivery_guard.py")
-            elif sha256_file(tgt_guard) != g_entry["installedSha256"]:
+            elif installed_guard_hash is not None and installed_guard_hash != g_entry["installedSha256"]:
                 errors.append("Core delivery guard 当前内容与安装哈希不一致。")
 
         # Verify every installed pack's files exist and have matching inventory ownership
@@ -1365,6 +1417,19 @@ def audit_workflow(
                 elif inv["source"] != "core":
                     errors.append(f"manifest 将 Core 文件 {rel_posix} 归属于 {inv['source']}")
 
+    if reviewed_guard_sha256 is not None and reviewed_guard_sha256 != retained_guard_hash:
+        errors.append("Core delivery guard 与独立提供的审阅哈希不一致，或缺少已验证的审阅记录。")
+
+    verified_shared_paths: set[str] = set()
+    for path in dict.fromkeys(shared_paths):
+        try:
+            _verify_shared_path(source_root, target_root, path, inventory_by_path)
+        except (OSError, ValueError, WorkflowError, subprocess.SubprocessError) as exc:
+            errors.append(f"共享文件 {path} 核验失败：{exc}")
+        else:
+            verified_shared_paths.add(path)
+            notes.append(f"已核验团队共享文件：{path}")
+
     # Check Git exclude block
     git_ctx = detect_git_exclude(target_root)
     if git_ctx.available and git_ctx.exclude_path is not None:
@@ -1395,6 +1460,7 @@ def audit_workflow(
                 target_root,
                 list(inventory_by_path.values()),
                 prefix_text="",
+                shared_paths=frozenset(verified_shared_paths),
             )
         )
         warnings.extend(_check_git_ignore_effective(git_ctx, target_root))
@@ -1419,8 +1485,12 @@ def audit_workflow(
 
     # Check feature-catalog if installed
     if "feature-catalog" in installed_packs:
-        fc_script = target_root / "scripts" / "feature_catalog.py"
-        if not fc_script.is_file() or is_linked(fc_script):
+        try:
+            fc_script = resolve_safe_path(target_root, "scripts/feature_catalog.py")
+        except WorkflowError as exc:
+            errors.append(exc.message)
+            fc_script = None
+        if fc_script is None or not fc_script.is_file():
             errors.append("缺少 scripts/feature_catalog.py。")
         else:
             proc = subprocess.run(
@@ -1473,6 +1543,8 @@ def audit_workflow(
         lines.append(f"[error] {err}")
     for warn in warnings:
         lines.append(f"[warn] {warn}")
+    for note in notes:
+        lines.append(f"[note] {note}")
 
     if errors:
         result_state = "invalid"
@@ -1504,6 +1576,8 @@ def audit_workflow(
         "errors": errors,
         "warnings": warnings,
     }
+    if notes:
+        report["notes"] = notes
     return exit_code, report, lines
 
 
@@ -1768,6 +1842,7 @@ def uninstall_workflow(
         else:
             now = utc_now_iso()
             gp = dict(manifest["gitPolicy"]) if schema_version >= 4 else {
+                **(manifest["gitPolicy"] if schema_version >= 2 else {}),
                 "pushMode": manifest["gitPolicy"]["pushMode"] if schema_version >= 2 else "manual",
                 "pushActor": manifest["gitPolicy"]["pushActor"] if schema_version >= 2 else "user",
                 "mergeMode": manifest["gitPolicy"]["mergeMode"] if schema_version >= 2 else "manual",
@@ -1975,12 +2050,15 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
     target: str | None = None
     strict = False
     as_json = False
+    shared_paths: list[str] = []
+    reviewed_guard_sha256: str | None = None
     idx = 0
     try:
         while idx < len(raw):
             arg = raw[idx]
             if arg in ("-h", "--help"):
-                print("用法：bash scripts/audit.sh --target /path/to/project [--strict] [--json]")
+                print("用法：bash scripts/audit.sh --target /path/to/project [--strict] [--json] "
+                      "[--shared-path PATH]... [--reviewed-guard-sha256 SHA256]")
                 return 0
             if arg == "--strict":
                 strict = True
@@ -1988,6 +2066,16 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
             elif arg == "--json":
                 as_json = True
                 idx += 1
+            elif arg in ("--shared-path", "--reviewed-guard-sha256"):
+                if idx + 1 >= len(raw) or raw[idx + 1].startswith("--"):
+                    raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, f"{arg} 缺少参数", exit_code=2)
+                if arg == "--shared-path":
+                    shared_paths.append(raw[idx + 1])
+                elif reviewed_guard_sha256 is None:
+                    reviewed_guard_sha256 = raw[idx + 1]
+                else:
+                    raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, f"{arg} 只能指定一次", exit_code=2)
+                idx += 2
             elif arg == "--target":
                 if idx + 1 >= len(raw):
                     raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, "--target 缺少目录参数", exit_code=2)
@@ -1997,7 +2085,10 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
                 raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, f"未知参数：{arg}", exit_code=2)
         if not target:
             raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, "必须提供 --target", exit_code=2)
-        code, report, lines = audit_workflow(target=Path(target), strict=strict, dist_root=dist_root)
+        code, report, lines = audit_workflow(
+            target=Path(target), strict=strict, dist_root=dist_root,
+            shared_paths=tuple(shared_paths), reviewed_guard_sha256=reviewed_guard_sha256,
+        )
         if as_json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
         else:

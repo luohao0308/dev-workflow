@@ -60,6 +60,28 @@ def outside_core(data):
 
 
 class HistoricalUpgradeTests(unittest.TestCase):
+    def test_v015_patch_upgrade_checks_appended_core_against_old_distribution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            baseline = root / 'v0.15.0'
+            archive_baseline(baseline, '013f0207429b116083bcec012ba8d87fc8246991')
+            target = root / 'project'
+            target.mkdir()
+            agents = target / 'AGENTS.md'
+            agents.write_bytes(b'# Project rules\n')
+            subprocess.run([sys.executable, str(baseline / 'scripts/workflow.py'), 'install',
+                            '--target', str(target), '--non-interactive'], env=ENV, capture_output=True, check=True)
+            before = agents.read_bytes()
+            args = [sys.executable, str(ROOT / 'scripts/upgrade.py'), 'plan', '--target', str(target),
+                    '--baseline', str(baseline)]
+            for clean in (True, False):
+                with self.subTest(clean=clean):
+                    if not clean:
+                        agents.write_bytes(before.replace(CORE_END, b'Changed core\n' + CORE_END))
+                    plan = json.loads(subprocess.check_output(args, env=ENV))
+                    self.assertEqual(plan['ready'], clean, plan['conflicts'])
+                    self.assertEqual('AGENTS.md' in plan['conflicts'], not clean)
+
     def test_v014_all_packs_upgrade_and_rollback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -102,7 +124,7 @@ class HistoricalUpgradeTests(unittest.TestCase):
 
             applied = json.loads(run(*command, 'apply', '--target', target, '--plan', plan_path))
             new_manifest = json.loads(manifest.read_bytes())
-            self.assertEqual(new_manifest['workflowVersion'], '0.15.0')
+            self.assertEqual(new_manifest['workflowVersion'], (ROOT / 'VERSION').read_text().strip())
             for key in ('installedPacks', 'enabledCapabilities', 'gitPolicy', 'onboarding'):
                 self.assertEqual(old_manifest[key], new_manifest[key])
             self.assertEqual(outside_core(agents.read_bytes()), outside_core(before['AGENTS.md']))

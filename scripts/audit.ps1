@@ -5,7 +5,11 @@ param(
 
     [switch]$Strict,
 
-    [switch]$Json
+    [switch]$Json,
+
+    [string[]]$SharedPath,
+
+    [string]$ReviewedGuardSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +23,10 @@ if (-not $pyCmd) { throw 'dev-workflow audit requires Python 3.10+.' }
 $cliArgs = @('--target', $TargetPath)
 if ($Strict) { $cliArgs += '--strict' }
 if ($Json) { $cliArgs += '--json' }
+foreach ($path in $SharedPath) { $cliArgs += @('--shared-path', $path) }
+if ($PSBoundParameters.ContainsKey('ReviewedGuardSha256')) {
+    $cliArgs += @('--reviewed-guard-sha256', $ReviewedGuardSha256)
+}
 
 $oldPyPath = $env:PYTHONPATH
 $oldPyUtf8 = $env:PYTHONUTF8

@@ -163,6 +163,23 @@ class UpgradeTests(unittest.TestCase):
         self.apply(success=False)
         self.assertEqual(snapshot(self.target), before)
 
+    def test_core_reference_update_requires_stock_content(self):
+        rel = 'docs/WORKFLOW-CORE-REFERENCE.md'
+        path = self.target / rel
+        stock = path.read_bytes().replace(b'\r\n', b'\n')
+        incoming = stock + b'\nNew distributed guidance.\n'
+        (self.source / 'core' / rel).write_bytes(incoming)
+        path.write_bytes(stock + b'\nProject guidance.\n')
+        before = snapshot(self.target)
+        self.assertIn(rel, self.plan()['conflicts'])
+        self.apply(success=False)
+        self.assertEqual(snapshot(self.target), before)
+        self.plan_path.unlink()
+        path.write_bytes(stock.replace(b'\n', b'\r\n'))
+        self.assertTrue(self.plan()['ready'])
+        self.apply()
+        self.assertEqual(path.read_bytes(), incoming)
+
     def test_missing_baseline_does_not_modify_project(self):
         before = snapshot(self.target)
         result = self.cli('plan', '--target', self.target, '--baseline', self.root / 'missing',
@@ -172,6 +189,32 @@ class UpgradeTests(unittest.TestCase):
             self.apply(success=False)
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(snapshot(self.target), before)
+
+    def test_added_pack_requires_complete_old_distribution_when_cache_is_incomplete(self):
+        self.plan()
+        self.apply()
+        install = subprocess.run(
+            ['bash', str(self.source / 'scripts/install.sh'), '--target', str(self.target),
+             '--packs', 'delivery,delivery-cicd', '--non-interactive'],
+            capture_output=True, text=True, env=ENV,
+        )
+        self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
+        complete_old = self.root / 'complete-old'
+        shutil.copytree(self.source, complete_old)
+        (self.source / 'VERSION').write_text('0.9.1\n')
+        self.plan_path.unlink()
+        before = snapshot(self.target)
+
+        result = self.cli('plan', '--target', self.target, '--output', self.plan_path)
+        self.assertEqual(result.returncode, 1)
+        error = json.loads(result.stderr)['error']
+        self.assertIn('Cached baseline 0.9.0', error)
+        self.assertIn('delivery-cicd', error)
+        self.assertIn('--baseline <directory of the complete 0.9.0 distribution>', error)
+        self.assertFalse(self.plan_path.exists())
+
+        self.assertTrue(self.plan(complete_old)['ready'])
         self.assertEqual(snapshot(self.target), before)
 
     def test_unanchored_appended_core_is_not_proven_by_matching_text(self):
