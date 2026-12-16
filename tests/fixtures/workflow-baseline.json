@@ -1,0 +1,32 @@
+{
+  "failed": 0,
+  "passed": 8,
+  "scenarios": {
+    "ambiguous": {
+      "status": "pass"
+    },
+    "contract-change": {
+      "status": "pass"
+    },
+    "knowledge": {
+      "status": "pass"
+    },
+    "lessons": {
+      "status": "pass"
+    },
+    "light": {
+      "status": "pass"
+    },
+    "modules": {
+      "status": "pass"
+    },
+    "repair": {
+      "status": "pass"
+    },
+    "resume": {
+      "status": "pass"
+    }
+  },
+  "suite": "core-offline-v1",
+  "version": "0.15.1-dev.5"
+}

@@ -9,8 +9,8 @@ and `docs/PROJECT-SUMMARY.md`.
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from typing import Any
 
 try:
@@ -18,7 +18,7 @@ try:
 except ModuleNotFoundError:  # Python 3.10 fallback
     tomllib = None  # type: ignore[assignment]
 
-from dev_workflow.config import CAPABILITY_PACKS, CONFIG_NAME, validate_config
+from dev_workflow.config import CAPABILITY_PACKS, CONFIG_NAME, resolve_configuration, validate_config
 from dev_workflow.errors import ErrorCode, WorkflowError
 from dev_workflow.primitives import (
     atomic_write_bytes,
@@ -27,6 +27,9 @@ from dev_workflow.primitives import (
     load_json_object,
     resolve_safe_path,
     utc_now_iso,
+)
+from dev_workflow.primitives import (
+    sha256_file as fingerprint,
 )
 
 SKIP_DIRS = {
@@ -53,7 +56,6 @@ SKIP_DIRS = {
     "vendor",
 }
 
-PLACEHOLDER_MARKER_RE = re.compile(r"YYYY-MM-DD|待初始化|<!--\s*(?:填写|path|command|repo/path)")
 
 
 def _iter_repo_files(root: Path, *, max_depth: int = 3, max_files: int = 1500) -> list[Path]:
@@ -83,14 +85,94 @@ def _iter_repo_files(root: Path, *, max_depth: int = 3, max_files: int = 1500) -
     return results
 
 
-def _detect_package_manager(root: Path) -> str:
-    if (root / "pnpm-lock.yaml").is_file() or (root / "pnpm-workspace.yaml").is_file():
-        return "pnpm"
-    if (root / "bun.lockb").is_file() or (root / "bun.lock").is_file():
-        return "bun"
-    if (root / "yarn.lock").is_file():
-        return "yarn"
+def _detect_package_manager(root: Path, workspace: Path | None = None) -> str:
+    for folder in (root, workspace):
+        if folder is None:
+            continue
+        for marker, manager in (
+            ("pnpm-lock.yaml", "pnpm"), ("pnpm-workspace.yaml", "pnpm"),
+            ("bun.lockb", "bun"), ("bun.lock", "bun"), ("yarn.lock", "yarn"),
+            ("package-lock.json", "npm"),
+        ):
+            if (folder / marker).is_file():
+                return manager
     return "npm"
+
+
+def _module_profiles(root: Path, rel_files: list[str]) -> list[dict[str, Any]]:
+    """Keep candidates scoped to their source. Never execute or copy script bodies."""
+    profiles: list[dict[str, Any]] = []
+    for rel in rel_files:
+        cwd, _, name = rel.rpartition("/")
+        if not cwd or name not in {"package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "requirements.txt"}:
+            continue
+        manifest = root / rel
+        folder = manifest.parent
+        candidates: dict[str, str] = {}
+        if name in {"package.json", "pyproject.toml"}:
+            try:
+                if manifest.stat().st_size > 1024 * 1024:
+                    continue
+                raw = manifest.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+        if name == "package.json":
+            try:
+                pkg = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(pkg, dict):
+                continue
+            ts = (folder / "tsconfig.json").is_file() or any(
+                isinstance(pkg.get(key), dict) and "typescript" in pkg[key]
+                for key in ("dependencies", "devDependencies")
+            )
+            language = "TypeScript" if ts else "JavaScript"
+            pm = _detect_package_manager(folder, root)
+            scripts = pkg.get("scripts")
+            if isinstance(scripts, dict):
+                for key in ("test", "lint", "typecheck", "check-types", "build", "dev", "start"):
+                    if isinstance(scripts.get(key), str) and scripts[key].strip():
+                        prefix = "npm run" if pm == "npm" and key != "test" else pm
+                        action = "typecheck" if key == "check-types" else key
+                        candidates.setdefault(action, f"{prefix} {key}")
+        elif name == "requirements.txt":
+            if (folder / "pyproject.toml").is_file():
+                continue
+            language = "Python"
+        elif name == "pyproject.toml":
+            language = "Python"
+            for tool, action, cmd in (("pytest", "test", "pytest"), ("ruff", "lint", "ruff check ."),
+                                      ("mypy", "typecheck", "mypy .")):
+                if re.search(rf"(?m)^\s*\[tool\.{tool}[.\]]", raw):
+                    candidates[action] = cmd
+        elif name == "go.mod":
+            language = "Go"
+            candidates = {"test": "go test ./...", "build": "go build ./..."}
+        elif name == "Cargo.toml":
+            language = "Rust"
+            candidates = {"test": "cargo test", "build": "cargo build"}
+        else:
+            language = "Java/Kotlin"
+            candidates = {"test": "mvn test", "build": "mvn package -DskipTests"}
+        profiles.append({
+            "source": rel, "cwd": cwd, "languages": [language],
+            "commands": {k: {"command": v, "cwd": cwd} for k, v in candidates.items()},
+        })
+    return profiles
+
+
+def _module_summary(profile: dict[str, Any]) -> str:
+    modules = profile.get("moduleProfiles", [])
+    if not modules:
+        return ""
+    lines = ["", "", "## 子模块候选命令（静态发现，未验证，优先采用项目显式配置）", ""]
+    for item in modules[:25]:
+        commands = ", ".join(f"`{v['command']}`" for v in item["commands"].values()) or "Unknown"
+        lines.append(f"- `{item['source']}` ({item['languages'][0]}, cwd: `{item['cwd']}`) — {commands}")
+    if len(modules) > 25:
+        lines.append("- 更多模块见 discover --json。")
+    return "\n".join(lines)
 
 
 def _parse_makefile_targets(makefile: Path) -> set[str]:
@@ -164,23 +246,20 @@ def discover_project(repo: Path) -> dict[str, Any]:
     is_workspace = (root / "pnpm-workspace.yaml").is_file()
     if pkg_json_path.is_file() and not is_linked(pkg_json_path):
         try:
-            pkg_data = json.loads(pkg_json_path.read_text(encoding="utf-8"))
+            pkg = json.loads(pkg_json_path.read_text(encoding="utf-8"))
         except Exception:
-            pkg_data = {}
-        if isinstance(pkg_data, dict):
-            if "workspaces" in pkg_data:
+            pkg = {}
+        if isinstance(pkg, dict):
+            if "workspaces" in pkg:
                 is_workspace = True
-            deps = {
-                **(pkg_data.get("dependencies") or {}),
-                **(pkg_data.get("devDependencies") or {}),
-            }
-            if "typescript" in deps or (root / "tsconfig.json").is_file():
-                add_lang("TypeScript")
-            else:
-                add_lang("JavaScript")
+            ts = (root / "tsconfig.json").is_file() or any(
+                isinstance(pkg.get(key), dict) and "typescript" in pkg[key]
+                for key in ("dependencies", "devDependencies")
+            )
+            add_lang("TypeScript" if ts else "JavaScript")
             pm = _detect_package_manager(root)
             run_prefix = f"{pm} run" if pm == "npm" else pm
-            scripts = pkg_data.get("scripts")
+            scripts = pkg.get("scripts")
             if isinstance(scripts, dict):
                 for script_key, canonical_name in (
                     ("test", "test"),
@@ -235,7 +314,7 @@ def discover_project(repo: Path) -> dict[str, Any]:
                 set_cmd(target_name, f"make {target_name}")
 
     # 5. Submodules / monorepo directory topology
-    subproject_manifests = ("package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml")
+    subproject_manifests = ("package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "requirements.txt")
     for rel in rel_files:
         parts = rel.split("/")
         if len(parts) >= 2 and parts[-1] in subproject_manifests:
@@ -247,7 +326,8 @@ def discover_project(repo: Path) -> dict[str, Any]:
         if p.is_dir() and not is_linked(p) and top_dir not in modules:
             modules.append(top_dir)
 
-    topology = "monorepo" if (is_workspace or len([m for m in modules if "/" in m]) >= 2) else "single-repo"
+    module_profiles = _module_profiles(root, rel_files)
+    topology = "monorepo" if (is_workspace or len({item["cwd"] for item in module_profiles}) >= 2) else "single-repo"
 
     # 6. CI/CD, Containers, Deployment, and API Contract Capabilities
     for rel in rel_files:
@@ -308,7 +388,12 @@ def discover_project(repo: Path) -> dict[str, Any]:
     if contracts and "contracts" not in recommended_packs:
         recommended_packs.append("contracts")
 
+    for item in module_profiles:
+        for language in item["languages"]:
+            add_lang(language)
+
     return {
+        "moduleProfiles": module_profiles,
         "schemaVersion": 1,
         "discoveredAt": utc_now_iso(),
         "projectName": root.name,
@@ -353,6 +438,7 @@ def render_project_summary_markdown(profile: dict[str, Any]) -> str:
         f"- **识别到的技术能力**: {caps}\n\n"
         "## 常用开发与验证命令\n\n"
         + "\n".join(cmd_lines)
+        + _module_summary(profile)
         + "\n\n## 契约与 Schema 入口\n\n"
         f"- {contracts}\n\n"
         "## 既有关键文档映射\n\n"
@@ -382,26 +468,24 @@ def apply_discovery(
         errs = validate_config(cfg_obj)
         if errs:
             raise WorkflowError(ErrorCode.INVALID_CONFIG, "; ".join(errs))
-        merged_caps = list(
-            dict.fromkeys([*cfg_obj.get("enabledCapabilities", []), *profile["detectedCapabilities"]])
-        )
         merged_cmds = {**profile["commands"], **cfg_obj.get("commands", {})}
         merged_docs = {**profile["documents"], **cfg_obj.get("documents", {})}
         new_cfg = {
             **cfg_obj,
-            "enabledCapabilities": merged_caps,
             "commands": merged_cmds,
             "documents": merged_docs,
         }
     else:
         new_cfg = {
             "schemaVersion": 1,
-            "enabledCapabilities": profile["detectedCapabilities"],
+            "enabledCapabilities": [],
             "commands": profile["commands"],
-            "documents": profile["documents"],
+            "documents": dict(profile["documents"]),
             "extensions": {},
         }
 
+    # The same apply pass also provisions this document on a fresh repository.
+    new_cfg["documents"].setdefault("summary", "docs/PROJECT-SUMMARY.md")
     if not cfg_path.exists() or load_json_object(cfg_path, label=CONFIG_NAME) != new_cfg:
         writes.append(CONFIG_NAME)
         if not dry_run:
@@ -409,20 +493,22 @@ def apply_discovery(
     else:
         skipped.append(CONFIG_NAME)
 
-    # 2. Populate `docs/PROJECT-SUMMARY.md` if missing or still containing scaffold placeholders
+    # 2. Populate `docs/PROJECT-SUMMARY.md` only for a missing or unchanged managed template
     summary_rel = "docs/PROJECT-SUMMARY.md"
     summary_path = resolve_safe_path(root, summary_rel)
-    should_write_summary = False
-    if not summary_path.exists():
-        should_write_summary = True
-    elif force_summary:
-        should_write_summary = True
-    else:
-        existing_txt = summary_path.read_text(encoding="utf-8", errors="replace")
-        if PLACEHOLDER_MARKER_RE.search(existing_txt):
-            should_write_summary = True
-
-    if should_write_summary:
+    # Placeholder text can occur in a partly completed, user-owned document.
+    mapped = new_cfg["documents"]["summary"] == summary_rel
+    initialize = mapped and (force_summary or not summary_path.exists())
+    if mapped and not initialize and summary_path.is_file():
+        inventory = resolve_configuration(root)["manifest"].get("files")
+        if isinstance(inventory, list):
+            entries = [e for e in inventory if isinstance(e, dict) and e.get("path") == summary_rel]
+            initialize = (
+                len(entries) == 1 and entries[0].get("action") == "created"
+                and entries[0].get("source") == "core"
+                and entries[0].get("installedSha256") == fingerprint(summary_path)
+            )
+    if initialize:
         writes.append(summary_rel)
         if not dry_run:
             atomic_write_bytes(summary_path, render_project_summary_markdown(profile).encode("utf-8"))

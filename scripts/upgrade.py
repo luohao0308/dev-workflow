@@ -4,29 +4,31 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import contextmanager
-from copy import deepcopy
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 SOURCE = Path(__file__).resolve().parents[1]
 if (SOURCE / 'src/dev_workflow').is_dir():
     if str(SOURCE / 'src') not in sys.path:
         sys.path.insert(0, str(SOURCE / 'src'))
-    from dev_workflow.lock import LifecycleLock, linked, pending_upgrades as pending, process_alive
+    from dev_workflow.lock import LifecycleLock, linked, process_alive
+    from dev_workflow.lock import pending_upgrades as pending
 else:
     sys.path.insert(0, str(SOURCE / 'core/scripts'))
-    from workflow_lock import LifecycleLock, linked, pending_upgrades as pending, process_alive
+    from workflow_lock import LifecycleLock, linked, process_alive
+    from workflow_lock import pending_upgrades as pending
 
 MANIFEST = '.dev-workflow/manifest.json'
 START = b'<!-- AI-WORKFLOW:CORE:START -->'
@@ -230,9 +232,9 @@ def git(root: Path, *arguments: str) -> str | None:
     except FileNotFoundError:
         if discovery and not has_git_marker:
             return None
-        raise ValueError('Git is required to inspect this repository safely')
+        raise ValueError('Git is required to inspect this repository safely') from None
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
-        raise ValueError('Git repository inspection failed; no upgrade writes are allowed')
+        raise ValueError('Git repository inspection failed; no upgrade writes are allowed') from None
     if result.returncode == 0:
         return result.stdout.strip()
     if discovery and not has_git_marker and result.stderr.startswith('fatal: not a git repository'):
@@ -337,7 +339,7 @@ def merge(base: bytes, current: bytes, incoming: bytes) -> bytes:
     try:
         values = [x.decode('utf-8').replace('\r\n', '\n') for x in (current, base, incoming)]
     except UnicodeError:
-        raise ValueError('Binary or non-UTF-8 customization requires manual review')
+        raise ValueError('Binary or non-UTF-8 customization requires manual review') from None
     if any('\x00' in x for x in values):
         raise ValueError('Binary customization requires manual review')
     with tempfile.TemporaryDirectory(prefix='workflow-merge-') as temporary:
@@ -349,7 +351,7 @@ def merge(base: bytes, current: bytes, incoming: bytes) -> bytes:
         try:
             process = subprocess.run(['git', '--no-optional-locks', 'merge-file', '--stdout', *paths], capture_output=True, timeout=20)
         except (OSError, subprocess.TimeoutExpired):
-            raise ValueError('Three-way text merge requires available Git; file was preserved')
+            raise ValueError('Three-way text merge requires available Git; file was preserved') from None
     if process.returncode != 0:
         raise ValueError('Overlapping three-way changes require manual review; no conflict markers were written')
     result = process.stdout
@@ -381,13 +383,16 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
         if missing_packs:
             raise ValueError(f'Cached baseline {installed_version} is missing installed packs: {", ".join(missing_packs)}. '
                              f'Pass --baseline <directory of the complete {installed_version} distribution>.')
-    target_version = version(SOURCE)
-    upgrading_to_015 = installed_version == '0.14.0' and target_version.startswith('0.15.')
-    verify_appended_core = upgrading_to_015 or (
-        installed_version == '0.15.0' and re.fullmatch(r'0\.15\.1(?:[-+][0-9A-Za-z.-]+)?', target_version) is not None
-    )
     old = inventory(baseline, manifest['installedPacks'])
     new = inventory(SOURCE, manifest['installedPacks'])
+    # Migration belongs to the source layout, not an individual destination patch.
+    modern_layout = 'scripts/workflow_assist.py' in new
+    retire_legacy_delivery = (installed_version == '0.14.0' and modern_layout
+                              and 'scripts/workflow_assist.py' not in old)
+    verify_appended_core = retire_legacy_delivery or (
+        modern_layout and 'scripts/workflow_assist.py' in old
+        and re.fullmatch(r'0\.(?:15|16)\.\d+(?:[-+][0-9A-Za-z.-]+)?', installed_version) is not None
+    )
     existing = {e['path']: e for e in manifest['files']}
     project_owned = state.get('projectOwned', [])
     entries, output = [], {}
@@ -405,7 +410,7 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
             if entry and incoming and entry['source'] != incoming[0]:
                 raise ValueError('Overlay ownership changed; manual migration required')
             if incoming is None:
-                if upgrading_to_015 and entry['source'] in {'deployment', 'release'}:
+                if retire_legacy_delivery and entry['source'] in {'deployment', 'release'}:
                     if entry['action'] == 'created' and entry['installedSha256'] != row['baselineSha256']:
                         raise ValueError('Retired file baseline does not match the installation')
                     row.update(action='retire', reason='Removed in 0.15; preserve the project file and end workflow ownership',
@@ -413,7 +418,8 @@ def build_plan(root: Path, baseline: Path | None) -> tuple[dict, dict[str, bytes
                     entries.append(row)
                     continue
                 raise ValueError('Source removed this file; deletion is never automatic')
-            if (name == 'scripts/workflow_lock.py' and local is not None and local != incoming[1]
+            if (incoming[0] == 'core' and re.fullmatch(r'scripts/workflow_\w+\.py', name)
+                    and local is not None and local != incoming[1]
                     and (entry is None or entry['action'] != 'created')):
                 raise ValueError('Required workflow runtime helper collides with a project-owned file')
             if name == 'docs/WORKFLOW-CORE-REFERENCE.md' and entry and local is None:

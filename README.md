@@ -4,6 +4,8 @@
 
 安装完成后，AI 日常只需自动读取目标项目中的 `AGENTS.md`；其他 Markdown 文件由 `AGENTS.md` 按任务引导读取。
 
+[版本记录与候选迁移说明](CHANGELOG.md) · [隔离试运行结果](docs/validation/V016-PILOTS.md)
+
 ## 给 AI：自动接入当前项目
 
 当用户把本仓库链接交给 AI，并要求“接入当前项目”时，AI 应先完整阅读本 README，再按以下契约执行，不需要用户逐条转述安装命令：
@@ -11,9 +13,9 @@
 1. 把当前工作目录视为目标项目；只读确认仓库边界、现有 `AGENTS.md`、`docs/`、用户改动和受保护路径。
 2. 用户指定版本时使用对应 tag；未指定时使用最新稳定 Release，没有 Release 时使用最新的非预发布 SemVer tag。只有用户明确要求测试开发版时才使用 `main`。
 3. 将分发仓库克隆到目标项目之外的临时目录，判断当前系统后选择 PowerShell 或 Bash 安装器。
-4. 先执行 dry-run，确认不会覆盖已有文件；再根据项目适用性选择流程包。用户要求完整流程时安装全部流程包。
-5. 安装后优先运行 `python3 scripts/workflow_assist.py discover --repo . --apply` 自动扫描语言栈、模块、命令和契约生成初稿，再读取目标项目中的 `AGENTS.md` 和 `docs/WORKFLOW-ADOPTION.md` 补充业务规则与既有文档映射；按需运行 `python3 scripts/workflow_assist.py hooks install --repo .` 开启本地 Git/客户端防呆门禁。
-6. 将已验证事实写入目标项目，保持 Unknown 明确，不复制来源项目的技术栈、业务规则、凭据或敏感信息。
+4. 若存在不同版本的本机安装，先按[升级指南](core/docs/WORKFLOW-UPGRADE.md)核实基线并规划升级。全新安装先执行 dry-run，确认不会覆盖已有文件；再根据项目适用性选择流程包。用户要求完整流程时安装全部流程包。
+5. 安装后先核对既有配置和文档映射，预览 `python3 scripts/workflow_assist.py discover --repo . --apply --dry-run`，再去掉 `--dry-run` 自动扫描语言栈、模块、命令和契约生成初稿，再读取目标项目中的 `AGENTS.md` 和 `docs/WORKFLOW-ADOPTION.md` 补充业务规则与既有文档映射；按需运行 `python3 scripts/workflow_assist.py hooks install --repo .` 开启本地 Git/客户端防呆门禁。
+6. 已生成配置时，核实后按[配置说明](core/docs/WORKFLOW-CONFIGURATION.md)显式采用或同步，按需启用能力。将已验证事实写入目标项目，保持 Unknown 明确，不复制来源项目的技术栈、业务规则、凭据或敏感信息。
 7. 同步 `WORKFLOW-ADOPTION.md` 与 `.dev-workflow/manifest.json` 的接入状态，最后运行严格审计；只有审计退出码为 `0` 才标记接入完成。
 8. 除非用户明确要求，不自动 commit、push、发布或删除临时目录之外的项目内容。
 
@@ -31,10 +33,13 @@
 
 接入完成后，你**完全不需要背诵或手敲下面任何脚本命令**——目标项目的 `AGENTS.md` 会指引 AI 按需读取 **Core 参考中的自然语言意图路由表**，你只需在聊天框里像平时说话一样告诉 AI，AI 就会自动在后台调用对应工具并用大白话向你汇报：
 
+- **“帮我加一个会员优惠”** → AI 按[需求与验证](core/docs/WORKFLOW-CORE-REFERENCE.md#需求与验证)复用现有规则，只追问影响结果的缺失条件，按风险补测并在失败后定位、修复和复验。
+- **“改这个功能会影响哪些地方？”** → AI 按[知识维护规则](core/docs/WORKFLOW-CORE-REFERENCE.md#知识维护)查找相关功能、依赖方、历史决策和技术债，完成改动后只同步已确认变化的条目。
+- **“继续上次的工作”** → AI 按[接续规则](core/docs/WORKFLOW-CORE-REFERENCE.md#任务接续)核对本机任务、交接后变动和待验收项。多个任务无法区分时才询问。
 - **“帮我体检一下项目 / 看看文档是不是太长太乱了”** → AI 自动检查配置、分支差异、文档 Token 肥胖度与过期上下文。
 - **“这个功能做完了，帮我收个尾，顺便把旧任务归档一下”** → AI 自动更新状态，并将已勾选完成的旧任务收进 `docs/archive/` 档案室。
 - **“给这个项目把自动防呆门禁装上（或同步给 Claude / Cursor）”** → AI 自动装好 Git `pre-push` 及对应编辑器的高危操作拦截器。
-- **“我新加了模块，帮我更新一下项目画像说明书”** → AI 自动 1 秒扫描最新目录与命令并更新画像。
+- **“我新加了模块，帮我更新一下项目画像说明书”** → AI 扫描最新目录与命令并更新画像。
 - **“准备发个新版本 / 准备上线部署”** → AI 自动生成离线计划并列出待确认的官方标准命令，等你点头批准后再执行。
 
 ## 分发仓库结构
@@ -68,7 +73,7 @@ dev-workflow/
 Core 提供：
 
 - `AGENTS.md`：自动协作规则、首次项目扫描、规则分层、任务推进、安全和完成标准；
-- 大型计划拆分确认门：在跨模块或高风险计划实施前，先列出 `2-6` 个切片并等待用户确认；
+- 大型计划拆分确认门：需要用户审阅路线、决定实质取舍或确认高风险边界时，先列出 `2-6` 个切片并等待确认。范围明确、可回退且能定向验证的跨模块任务直接推进；
 - `docs/README.md`：文档导航与权威边界；
 - `docs/TASKS.md`：唯一任务状态源；
 - `docs/WORKING-CONTEXT.md`：当前主任务短期记忆；
@@ -92,6 +97,18 @@ Property、E2E、对抗性验证、回滚演练和人工确认按风险触发；
 安装器还会在目标项目生成 `.dev-workflow/manifest.json`，记录流程版本、已安装流程包、逐文件来源、安装动作、原始哈希、接入状态和当前机器的交付执行权限。它是本地安装、升级、安全卸载和 AI 权限判断的元数据，不是团队共享配置。
 
 如果目标目录位于 Git 仓库，安装器还会通过 `git rev-parse --git-path` 定位该仓库（包括 worktree）的本地 `info/exclude`，维护一个 `dev-workflow managed` 排除区块。`.dev-workflow/`、本机长期记忆、任务上下文/工作日志和安装器实际创建的流程资料会加入其中；团队共享的 `docs/operations/runbooks/` 除外，Runbook 模板应进入 Git 跟踪范围。项目原有文件、被保留的文件和只追加核心区块的 `AGENTS.md` 不会被整文件忽略。嵌套目标路径会按 Git ignore 字面量规则转义，写入后再用 Git 验证最终忽略结果。安装器不会修改项目 `.gitignore`。非 Git 目录会跳过这一步并给出告警。已经被 Git 跟踪的文件，或被更高优先级 `.gitignore` 规则重新放行的文件，不会因为新增 exclude 而停止上传；安装器只告警，不会自动执行 `git rm --cached` 或改写 `.gitignore`。
+
+## 经验复用与持续评估
+
+项目中的 AI 按任务触点选取通用经验。例如，跨模块修复时检查调用方是否把有效的零值替换为默认值。只有条件相符才采用。个人记忆、项目规则、验证日志留在原有位置，流程不自动读取其他仓库。参见[经验复用](core/docs/WORKFLOW-CORE-REFERENCE.md#经验复用)。
+
+分发端维护者按以下方式评估变化。
+
+- [离线评估](tests/EVALUATION.md) 在临时项目实际安装 Core，检查接续、变更识别、影响查询、规划、纠错与经验选择。用 `python3 -B scripts/evaluate_workflow.py --baseline tests/fixtures/workflow-baseline.json` 对照已记录结果。
+- [真实会话评估](tests/SESSION-METRICS.md) 使用观察者记录的匿名指标，单独报告样本不足、重述、额外确认、误报和越权。运行 `python3 -B scripts/session_metrics.py < trials.json`。不上传或保存会话记录。
+- 先把失败复现为最小用例，定位是规则、实现还是样例问题。对同一任务重测并保留最初失败记录。不要通过删除场景、覆盖旧基线或自动修改规则来消除失败。
+
+通用经验的入口为 [workflow_lessons.py](core/scripts/workflow_lessons.py) 中的 `LESSONS`。变更时复核候选内容、两处独立复现、一个不适用反例和独立项目的迁移效果。将通用描述及匿名回归用例一起评审。单靠检查通过或摘要相同不能证明经验有效。只有经过评审的版本才用于后续项目升级。
 
 ## 可选流程包
 
@@ -135,6 +152,10 @@ python3 scripts/workflow.py budget archive-tasks --repo /path/to/project
 # 4. 启动零依赖本地 stdio MCP Server（供支持 MCP 的 IDE/Agent 直接结构化调用）
 python3 scripts/workflow.py mcp --repo /path/to/project
 ```
+
+扫描不会因摘要中有占位文字就覆盖手写内容。默认只填充缺失或与安装记录完全匹配的初始模板，已有自定义摘要映射时不另建副本。
+
+静态扫描返回 `moduleProfiles`，按子模块列出语言、配置来源、候选命令和工作目录。候选命令未经执行，已有显式配置优先。两种扫描入口的 `--apply` 均保留已有能力选择，新配置默认不启用能力。核实后再显式采用配置和启用所需能力。
 
 ## 项目体检、配置与可选 Skill
 

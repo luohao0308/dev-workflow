@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   python-and-bash:
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -24,11 +24,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Enable offline wheel smoke test
+        run: python -m pip install "setuptools>=70.1"
       - name: Run checks
         run: bash scripts/check.sh
 
   powershell-integration:
-    timeout-minutes: 10
+    timeout-minutes: 20
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
