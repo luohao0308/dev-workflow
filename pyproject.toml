@@ -22,8 +22,19 @@ dev = [
 [project.scripts]
 dev-workflow = "dev_workflow.cli:main"
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.setuptools]
+packages = ["dev_workflow", "dev_workflow._assets"]
+package-dir = { dev_workflow = "src/dev_workflow", "dev_workflow._assets" = "." }
+include-package-data = false
+
+[tool.setuptools.package-data]
+"dev_workflow._assets" = [
+  "VERSION",
+  "core/**/*.md", "core/**/*.json", "core/**/*.py",
+  "packs/**/*.md", "packs/**/*.json", "packs/**/*.py",
+  "extensions/skills/**/*.md",
+  "scripts/upgrade.py",
+]
 
 [tool.setuptools.dynamic]
 version = { file = "VERSION" }

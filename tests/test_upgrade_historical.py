@@ -2,7 +2,6 @@
 import io
 import json
 import os
-from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import subprocess
@@ -10,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1', 'DEV_WORKFLOW_NON_INTERACTIVE': '1', 'PYTHONUTF8': '1'}
@@ -196,6 +196,7 @@ class HistoricalUpgradeTests(unittest.TestCase):
             self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
             helper = target / 'scripts/workflow_lock.py'
             helper.write_bytes(b'PROJECT_HELPER = True\n')
+            (target / 'scripts/workflow_plan.py').write_bytes(b'PROJECT_PLAN = True\n')
             before = snapshot(target)
             plan_path = root / 'plan.json'
             result = subprocess.run([sys.executable, str(ROOT / 'scripts/upgrade.py'),
@@ -205,6 +206,7 @@ class HistoricalUpgradeTests(unittest.TestCase):
             plan = json.loads(plan_path.read_text(encoding='utf-8'))
             self.assertFalse(plan['ready'])
             self.assertIn('scripts/workflow_lock.py', plan['conflicts'])
+            self.assertIn('scripts/workflow_plan.py', plan['conflicts'])
             result = subprocess.run([sys.executable, str(ROOT / 'scripts/upgrade.py'),
                                      'apply', '--target', str(target), '--plan', str(plan_path)],
                                     capture_output=True, text=True, env=ENV)

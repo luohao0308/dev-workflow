@@ -7,13 +7,13 @@ single-source-of-truth Python module while preserving 100% CLI and manifest comp
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from dev_workflow import find_distribution_root, read_distribution_version
@@ -30,7 +30,6 @@ from dev_workflow.primitives import (
     SHA256_RE,
     UTC_TIMESTAMP_RE,
     atomic_write_bytes,
-    ensure_safe_ancestors,
     ensure_utf8_stdio,
     escape_git_exclude_path,
     extract_core_block,
@@ -426,6 +425,13 @@ def _prompt_choice(prompt_text: str, allowed: tuple[str, ...], default: str) -> 
         sys.stderr.write(f"请输入有效选项：{' / '.join(allowed)}\n")
 
 
+def _same_core_block(local: bytes, distributed: bytes) -> bool:
+    def normalized(data: bytes) -> bytes:
+        return extract_core_block(data.replace(b"\r\n", b"\n"))[0].rstrip(b"\n")
+
+    return normalized(local) == normalized(distributed)
+
+
 def install_workflow(
     *,
     target: Path,
@@ -505,15 +511,6 @@ def install_workflow(
     cfg_lock_path = metadata_root / "configuration.lock"
     if cfg_lock_path.exists() or is_linked(cfg_lock_path):
         raise WorkflowError(ErrorCode.LOCK_CONFLICT, "Configuration lock is busy; no changes made.")
-
-    helper_lock = target_root / "scripts" / "workflow_lock.py"
-    source_helper_lock = source_root / "core" / "scripts" / "workflow_lock.py"
-    if helper_lock.exists() or is_linked(helper_lock):
-        if is_linked(helper_lock) or not helper_lock.is_file() or helper_lock.read_bytes() != source_helper_lock.read_bytes():
-            raise WorkflowError(
-                ErrorCode.INSTALL_CONFLICT,
-                "Required workflow runtime helper conflicts with scripts/workflow_lock.py; no files replaced.",
-            )
 
     if (metadata_root / "lifecycle.lock" / "owner.json").exists():
         raise WorkflowError(ErrorCode.LOCK_CONFLICT, "dev-workflow lifecycle lock is busy; no changes made.")
@@ -657,6 +654,16 @@ def install_workflow(
                             "action": act,
                             "installedSha256": None,
                         }
+
+    # Check after the version gate so an old managed helper directs users to upgrade.
+    for runtime in sorted((source_root / "core/scripts").glob("workflow_*.py")):
+        rel = f"scripts/{runtime.name}"
+        local = resolve_safe_path(target_root, rel)
+        if local.exists() and (not local.is_file() or local.read_bytes() != runtime.read_bytes()):
+            raise WorkflowError(
+                ErrorCode.INSTALL_CONFLICT,
+                f"Required workflow runtime helper conflicts with {rel}; no files replaced.",
+            )
 
     # Resolve project configuration capabilities if workflow.config.json is present/adopted
     pc_marker = existing_manifest.get("projectConfiguration") if existing_manifest else None
@@ -894,6 +901,7 @@ def install_workflow(
     new_inventory: dict[str, dict[str, Any]] = dict(existing_inventory)
     planned_writes: list[tuple[Path, bytes, int]] = []
     action_lines: list[str] = []
+    stderr_warnings: list[str] = []
 
     for owner_name, overlay_dir in overlays:
         for rel_posix, src_file in walk_overlay_files(overlay_dir):
@@ -941,7 +949,11 @@ def install_workflow(
                 start_cnt = dest_bytes.count(CORE_BLOCK_START)
                 end_cnt = dest_bytes.count(CORE_BLOCK_END)
                 if start_cnt == 1 and end_cnt == 1:
-                    extract_core_block(dest_bytes)
+                    if not _same_core_block(dest_bytes, core_block_bytes):
+                        stderr_warnings.append(
+                            "警告：AGENTS.md 已保留旧版或定制核心区块。请先核对并迁移受管区块，"
+                            "保留区块外项目规则，再运行严格审计。"
+                        )
                     action_lines.append(f"[skip] {rel_posix}（已存在受管控核心区块）")
                     if prev_entry is None:
                         new_inventory[rel_posix] = {
@@ -1062,8 +1074,6 @@ def install_workflow(
         new_manifest["projectConfiguration"] = existing_manifest["projectConfiguration"]
 
     manifest_verb = "[create] .dev-workflow/manifest.json" if existing_manifest is None else "[update] .dev-workflow/manifest.json"
-    stderr_warnings: list[str] = []
-
     if not dry_run:
         with LifecycleLock(target_root, "install"):
             current_fp = sha256_file(manifest_path) if manifest_path.exists() else "missing"
@@ -1211,7 +1221,8 @@ def audit_workflow(
     agents_path = target_root / "AGENTS.md"
     if agents_path.is_file() and not is_linked(agents_path):
         try:
-            extract_core_block(agents_path.read_bytes())
+            if not _same_core_block(agents_path.read_bytes(), (source_root / "core/AGENTS.md").read_bytes()):
+                warnings.append("AGENTS.md 受管核心区块与当前分发不一致，请核对并迁移后重新审计。")
         except WorkflowError:
             errors.append("AGENTS.md 缺少完整且顺序有效的 AI-WORKFLOW 核心标记。")
 
@@ -1707,7 +1718,12 @@ def uninstall_workflow(
             esource = entry.get("source")
             eaction = entry.get("action")
             ehash = entry.get("installedSha256")
-            if epath in seen_inv or esource not in allowed_owners or eaction not in VALID_ACTIONS:
+            if (
+                epath in seen_inv
+                or not isinstance(esource, str)
+                or esource not in allowed_owners
+                or eaction not in VALID_ACTIONS
+            ):
                 raise WorkflowError(ErrorCode.INVALID_MANIFEST, f"manifest 文件归属无效或重复：{epath}")
             seen_inv.add(epath)
             owner_dir = source_root / "core" if esource == "core" else source_root / "packs" / esource

@@ -10,7 +10,9 @@ from dev_workflow.primitives import SEMVER_RE, is_linked
 
 def find_distribution_root(override: Path | None = None) -> Path:
     """Return the validated dev-workflow distribution root directory."""
-    root = (override or Path(__file__).resolve().parents[2]).resolve()
+    package = Path(__file__).resolve().parent
+    bundled = package / "_assets"
+    root = (override or (bundled if bundled.is_dir() else package.parents[1])).resolve()
     if not (root / "VERSION").is_file() or not (root / "core").is_dir():
         raise WorkflowError(
             ErrorCode.INVALID_DISTRIBUTION,
