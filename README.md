@@ -4,7 +4,7 @@
 
 安装完成后，AI 日常只需自动读取目标项目中的 `AGENTS.md`；其他 Markdown 文件由 `AGENTS.md` 按任务引导读取。
 
-[0.17.0-rc.4 候选版与迁移说明](CHANGELOG.md) · [0.16 版隔离试运行结果](docs/validation/V016-PILOTS.md)
+[0.17.0 版本记录与迁移说明](CHANGELOG.md) · [0.16 版隔离试运行结果](docs/validation/V016-PILOTS.md)
 
 ## 给 AI：自动接入当前项目
 
