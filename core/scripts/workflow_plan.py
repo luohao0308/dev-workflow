@@ -85,13 +85,27 @@ def parse_results(raw: str) -> dict:
 
 
 def plan(
-    impact: dict, declared: list[str], criteria: list[str], questions: list[str], results: dict
+    impact: dict,
+    declared: list[str],
+    criteria: list[str],
+    questions: list[str],
+    results: dict,
+    outcomes: list[str] | None = None,
+    *,
+    explicit_paths: bool = False,
 ) -> dict:
     if any(not s.strip() for s in criteria + questions):
         raise ValueError("empty criterion or question")
+    # Acceptance checks describe evidence. Only independent outcomes define stages.
+    parts = [item.strip() for item in outcomes or []]
+    if "" in parts or len(set(parts)) != len(parts):
+        raise ValueError("expected distinct, non-empty outcomes")
+    mode = "staged" if len(parts) > 1 else "single" if parts else "direct"
     touches = signals(impact, declared)
     level = max((TOUCHES[t][0] for t in touches), default=0)
     checks = {"accept:" + c.strip(): c.strip() for c in criteria}
+    if len(checks) != len(criteria):
+        raise ValueError("duplicate criterion: give each acceptance check a distinct description")
     for touch in touches:
         checks.update({key: CHECKS[key] for key in TOUCHES[touch][1]})
     modules = impact["modules"]
@@ -120,6 +134,8 @@ def plan(
         action = "clarify"
     elif not criteria:
         action = "define"
+    elif failed and explicit_paths and impact["paths"] and gaps == ["modules.scan_limit"]:
+        action = "repair"
     elif incomplete:
         action = "inspect"
     elif failed:
@@ -132,6 +148,7 @@ def plan(
         action = "review"
     return {
         "level": f"L{level}" if not incomplete or level else "unknown",
+        "breakdown": {"mode": mode, "outcomes": parts},
         "touches": touches,
         "questions": questions,
         "checks": checks,

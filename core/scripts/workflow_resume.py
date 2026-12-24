@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,27 +22,56 @@ SOURCE = re.compile(
     r"proto|graphql|gql|json|toml|ya?ml|lock|mod|sum)$",
     re.I,
 )
+SKIP_REASONS = {"restricted_path", "unsupported_type", "missing", "unsafe_file", "too_large", "unreadable"}
+
+
+class _Skipped(ValueError):
+    """Only fixed reason codes are safe to include in a checkpoint."""
 
 
 def read(root: Path, name: str, limit: int) -> bytes:
     if any(p.startswith(".") for p in name.split("/")) or PRIVATE.search(name) or ":" in name:
-        raise ValueError("restricted path")
+        raise _Skipped("restricted_path")
     path = safe_path(root, name)
-    if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > limit:
-        raise ValueError("not a bounded regular file")
     if any(linked(p) for p in (path, *path.parents) if p.is_relative_to(root)):
-        raise ValueError("linked path")
+        raise _Skipped("unsafe_file")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise _Skipped("unsafe_file")
+    if info.st_size > limit:
+        raise _Skipped("too_large")
     with path.open("rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ValueError("file grew")
+        raise _Skipped("too_large")
     return data
 
 
 def digest(root: Path, name: str) -> str:
-    if not SOURCE.search(name):
-        raise ValueError("unsupported file type")
-    return hashlib.sha256(read(root, name, MAX_BYTES)).hexdigest()
+    lower = name.lower()
+    path = Path(lower)
+    if (
+        path.is_absolute()
+        or "\\" in name
+        or {"project-memory", "working-context", "working-context.md"} & set(path.parts)
+    ):
+        raise _Skipped("restricted_path")
+    markdown = path.suffix == ".md"
+    if markdown:
+        if not (lower.startswith("docs/") or lower in ("readme.md", "changelog.md", "agents.md")):
+            raise _Skipped("restricted_path")
+    elif not SOURCE.search(name):
+        raise _Skipped("unsupported_type")
+    data = read(root, name, MAX_BYTES)
+    # A custom board can point to a handoff file with a nonstandard name.
+    if markdown:
+        front = re.match(rb"(?:\xef\xbb\xbf)?---\r?\n(.*?)\r?\n---(?:\r?\n|$)", data, re.S)
+        if front:
+            for line in front[1].decode("utf-8").splitlines():
+                key, sep, _ = line.partition(":")
+                if sep and key.strip() == "task_id":
+                    raise _Skipped("restricted_path")
+    return hashlib.sha256(data).hexdigest()
 
 
 def revision(root: Path) -> dict:
@@ -55,32 +85,66 @@ def checkpoint(root: Path, task: str, paths: list[str]) -> dict:
     if not TASK_ID.fullmatch(task):
         raise ValueError("invalid task ID")
     files = {}
-    incomplete = len(paths) > LIMIT
-    for name in paths[:LIMIT]:
+    skipped = []
+    for index, name in enumerate(paths[:LIMIT], 1):
         try:
             files[name] = digest(root, name)
-        except (ValueError, OSError):
-            incomplete = True
-    return {"task": task, **revision(root), "files": files, "incomplete": incomplete or not files}
+            continue
+        except _Skipped as exc:
+            reason = str(exc)
+        except FileNotFoundError:
+            reason = "missing"
+        except (ValueError, RuntimeError):
+            reason = "unsafe_file"
+        except OSError:
+            reason = "unreadable"
+        skipped.append({"index": index, "reason": reason})
+    if len(paths) > LIMIT:
+        skipped.append({"index": LIMIT + 1, "reason": "limit", "count": len(paths) - LIMIT})
+    result = {"task": task, **revision(root), "files": files, "incomplete": bool(skipped) or not files}
+    if skipped:
+        result["skipped"] = skipped
+    return result
 
 
 def tasks(board: str) -> dict[str, str]:
     """Recognize the shipped active table only. Custom formats require human/AI interpretation."""
     rows = {}
     active = False
+    table: list[list[str]] = []
+    sections = 0
     for line in re.sub(r"<!--.*?-->", "", board, flags=re.S).splitlines():
         if line.startswith("## "):
             active = line.startswith(("## 进行中", "## In Progress"))
-        if not active or not line.startswith("|"):
+            sections += int(active)
+            if active and line.strip() not in ("## 进行中", "## 进行中 (In Progress)", "## In Progress"):
+                table.append([])  # Legacy headings still allow named rows, but cannot prove idle.
+            continue
+        if not active or not line.strip():
+            continue
+        if not line.startswith("|"):
+            table.append([])
             continue
         fields = [s.strip() for s in line.strip().removeprefix("|").removesuffix("|").split("|")]
+        table.append(fields)
         key = fields[0].strip("`")
-        if not key or key == "ID" or key.startswith("---"):
+        if not key or key == "ID" or re.fullmatch(r":?-{3,}:?", key):
             continue
         if len(fields) < 4 or not TASK_ID.fullmatch(key) or key in rows:
             raise ValueError("unrecognized task row")
         link = re.fullmatch(r"\[.*?\]\(([^)]+)\)", fields[3])
         rows[key] = (link[1] if link else fields[3]).strip("`")
+    if not rows and not (
+        sections == 1
+        and len(table) >= 2
+        and len(table[0]) >= 4
+        and table[0][0] == "ID"
+        and table[0][3] in ("上下文", "Context")
+        and len(table[1]) == len(table[0])
+        and all(re.fullmatch(r":?-{3,}:?", field) for field in table[1])
+        and all(len(row) == len(table[0]) and not any(row) for row in table[2:])
+    ):
+        raise ValueError("unrecognized empty board")
     return rows
 
 
@@ -92,25 +156,68 @@ def context_path(board: str, link: str) -> str:
     return (Path(board).parent / link).as_posix()
 
 
-def header(text: str) -> dict[str, str]:
+def header(text: str) -> tuple[dict[str, str], list[str]]:
     match = re.match(r"---\n(.*?)\n---(?:\n|$)", text, re.S)
     if not match:
         raise ValueError("missing header")
     info = {}
+    checkpoints = []
     for line in match[1].splitlines():
         key, sep, value = line.partition(":")
-        if sep:
-            if key.strip() in info:
-                raise ValueError("duplicate field")
-            info[key.strip()] = value.strip()
-    return info
+        if not sep:
+            continue
+        key = key.strip()
+        if key == "checkpoint":
+            # Validate checkpoint records only after matching the active, unexpired task.
+            checkpoints.append(value.strip())
+        elif key in info:
+            raise ValueError("duplicate field")
+        else:
+            info[key] = value.strip()
+    return info, checkpoints
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate checkpoint field")
+    return fields
+
+
+def _skipped_tracks(snap: dict) -> list[dict]:
+    """Do not echo arbitrary checkpoint metadata as diagnostic output."""
+    skipped = snap.get("skipped", [])
+    if not isinstance(skipped, list) or len(skipped) > LIMIT + 1:
+        raise ValueError("invalid skipped tracks")
+    for entry in skipped:
+        if not isinstance(entry, dict) or type(entry.get("index")) is not int:
+            raise ValueError("invalid skipped track")
+        if entry.get("reason") == "limit":
+            if (
+                set(entry) != {"index", "reason", "count"}
+                or entry["index"] != LIMIT + 1
+                or type(entry["count"]) is not int
+                or entry["count"] <= 0
+            ):
+                raise ValueError("invalid overflow")
+        elif (
+            set(entry) != {"index", "reason"}
+            or not 1 <= entry["index"] <= LIMIT
+            or not isinstance(entry["reason"], str)
+            or entry["reason"] not in SKIP_REASONS
+        ):
+            raise ValueError("invalid skipped track")
+    return skipped
 
 
 def compare(root: Path, snap: dict, report: dict) -> None:
     files = snap.get("files")
     if snap.get("task") != report["task"] or not isinstance(files, dict) or len(files) > LIMIT:
         raise ValueError("invalid checkpoint")
-    if not files or snap.get("incomplete") is not False:
+    skipped = _skipped_tracks(snap)
+    if skipped:
+        report["skipped"] = skipped
+    if skipped or not files or snap.get("incomplete") is not False:
         report["issues"].append("checkpoint.incomplete")
     for key in ("head", "branch"):
         if snap.get(key) != report["git"][key]:
@@ -118,7 +225,11 @@ def compare(root: Path, snap: dict, report: dict) -> None:
     for name, old in files.items():
         try:
             current = digest(root, name)
-        except (ValueError, OSError):
+        except _Skipped as exc:
+            if str(exc) in ("restricted_path", "unsupported_type"):
+                raise
+            current = None
+        except (ValueError, OSError, RuntimeError):
             current = None
         if not current or current != old:
             report["changed"].append(name)
@@ -142,6 +253,9 @@ def resume(root: Path, task: str | None) -> dict:
             raise ValueError("expected markdown")
         rows = tasks(read(root, board, 262144).decode("utf-8-sig"))
         report["candidates"] = list(rows)
+        if task is None and not rows:
+            report["status"] = "idle"
+            return report
         if not task and len(rows) > 1:
             report["status"] = "ambiguous"
             return report
@@ -153,23 +267,46 @@ def resume(root: Path, task: str | None) -> dict:
         name = report["context"] = context_path(board, rows[task])
         if not name.endswith(".md"):
             raise ValueError("expected markdown")
-        text = read(root, name, 131072).decode("utf-8-sig").replace("\r\n", "\n")
-        info = header(text)
+        try:
+            text = read(root, name, 131072).decode("utf-8-sig").replace("\r\n", "\n")
+            info, checkpoints = header(text)
+        except FileNotFoundError:
+            issues.append("context.missing")
+            return report
+        except (ValueError, OSError, RuntimeError):
+            issues.append("context.invalid")
+            return report
         if info.get("status") != "active" or info.get("task_id") != task:
             issues.append("context.mismatch")
             return report
         expiry = info.get("expires", "")
         if len(expiry) == 10:
             expiry += "T23:59:59+00:00"
-        end = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+        try:
+            end = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+        except ValueError:
+            issues.append("context.invalid")
+            return report
         if not end.tzinfo or end < datetime.now(timezone.utc):
             issues.append("context.expired")
             return report
-        if "checkpoint" in info:
-            snap = json.loads(info["checkpoint"])
-            if not isinstance(snap, dict):
-                raise ValueError("invalid checkpoint")
-            compare(root, snap, report)
+        if checkpoints:
+            try:
+                if len(checkpoints) != 1:
+                    raise ValueError("duplicate checkpoint")
+                snap = json.loads(checkpoints[0], object_pairs_hook=_unique_fields)
+                if not isinstance(snap, dict):
+                    raise ValueError("invalid checkpoint")
+                compare(root, snap, report)
+            except (ValueError, RecursionError):
+                issues.append("checkpoint.invalid")
+                raise
+            if "taskAutonomy" in snap:
+                level = snap["taskAutonomy"]
+                if not isinstance(level, str) or not re.fullmatch(r"A[1-4]", level):
+                    issues.append("checkpoint.autonomy_invalid")
+                else:
+                    report["checkpointAutonomy"] = level
         else:
             issues.append("checkpoint.missing")
         step = re.search(r"^## 下一步[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)

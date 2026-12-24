@@ -96,6 +96,47 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(self.lookup("--path", "other.py")["features"], [])
         self.assertEqual(self.lookup("--path", "../other.py")["paths"], [])
 
+    def test_reordered_chinese_query_carries_the_same_impact_into_planning(self):
+        data = json.loads((self.root / self.catalog).read_bytes())
+        data["items"][0].update(name="报告下载", keywords=["报表导出"])
+        data["items"][1].update(name="下载发票", keywords=["报告预览"])
+        self.write(self.catalog, json.dumps(data))
+        for query in ("下载报告", "下载 报告", "导出报表"):
+            with self.subTest(query=query):
+                result = self.lookup("--query", query)
+                self.assertEqual([f["id"] for f in result["features"]], ["F-1"])
+                self.assertIn("tests/pay.ts", result["review"])
+                self.assertEqual(result["modules"]["consumers"], ["apps/shop"])
+        for query in ("下载账单", "报告上传", "告报下载", "下载报告2026"):
+            self.assertEqual(self.lookup("--query", query)["features"], [])
+        plan = json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "scripts/workflow_assist.py",
+                    "plan",
+                    "--query",
+                    "下载报告",
+                    "--criterion",
+                    "归属准确",
+                ],
+                cwd=self.root,
+            )
+        )
+        self.assertEqual(plan["nextAction"], "verify")
+        self.assertIn("consumer", plan["checks"])
+        self.assertEqual([f["id"] for f in plan["impact"]["features"]], ["F-1"])
+
+    def test_word_order_candidates_cannot_displace_a_literal_or_path_match(self):
+        items: list[dict] = [dict(level="feature", id=f"f-{i}", name="报告下载") for i in range(20)]
+        items.append(dict(level="feature", id="direct", name="下载报告"))
+        items.append(dict(level="feature", id="path", name="计价", code_paths=["packages/pay"]))
+        self.write(self.catalog, json.dumps({"schema_version": 1, "items": items}))
+        result = self.lookup("--query", "下载报告", "--path", "packages/pay/calc.ts")
+        self.assertEqual([f["id"] for f in result["features"][:2]], ["direct", "path"])
+        self.assertEqual(len(result["features"]), 16)
+        self.assertIn("features.truncated", result["issues"])
+
     def test_configured_authority_and_root_consumer(self):
         self.write("package.json", '{"dependencies":{"pay":"workspace:*"}}')
         self.write("team/backlog.md", "## 技术债\n| F-1 | 仅在自定义任务板 |")

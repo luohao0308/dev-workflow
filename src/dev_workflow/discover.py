@@ -99,9 +99,80 @@ def _detect_package_manager(root: Path, workspace: Path | None = None) -> str:
     return "npm"
 
 
+def _ci_uv_commands(root: Path, files: set[str]) -> dict[str, set[str]]:
+    """Recognize only fixed uv checks in simple GitHub jobs with a literal default cwd."""
+    hints: dict[str, set[str]] = {}
+    for name in ("ci.yml", "ci.yaml", "checks.yml", "checks.yaml"):
+        source = ".github/workflows/" + name
+        if source not in files:
+            continue
+        try:
+            with (root / source).open("rb") as stream:
+                data = stream.read(131073)
+            if len(data) > 131072:
+                continue
+            text = data.decode("utf-8").replace("\r\n", "\n")
+        except (OSError, UnicodeError):
+            continue
+        # Do not infer through step overrides, expressions or alternative YAML layouts.
+        jobs = ("\n" + text).partition("\njobs:\n")[2]
+        for job in re.split(r"(?m)^ {0,2}[^ \n][^\n]*$", jobs)[1:]:
+            cwd = re.search(r"(?m)^    defaults:\n      run:\n        working-directory: (?:\./)?([\w./-]+) *$", job)
+            if not cwd or job.count("working-directory:") != 1:
+                continue
+            steps = job.partition("\n    steps:\n")[2]
+            for step in re.finditer(r"(?m)^(?:      - |        )run: (.+)$", steps):
+                script = [step[1].strip()]
+                if script == ["|"]:
+                    block = re.match(r"(?:\n(?: {10}[^\n]*| *$))+", steps[step.end():], re.M)
+                    if not block:
+                        continue
+                    script = [line.strip() for line in block[0].splitlines() if line.strip()]
+                # A cd, shell expression or unknown wrapper invalidates the entire block.
+                if not all(re.fullmatch(
+                    r'uv run --locked (?:pytest -q|mypy app tests|ruff check \.|ruff format --check \.)'
+                    r'|(?:[A-Z_]+="\$[A-Z_]+" )?uv run --locked alembic (?:check|upgrade head)', line
+                ) for line in script):
+                    continue
+                for line in script:
+                    if line in ("uv run --locked pytest -q", "uv run --locked mypy app tests"):
+                        hints.setdefault(cwd[1], set()).add(line.removeprefix("uv run --locked "))
+    return hints
+
+
+def _module_commands(profiles: list[dict[str, Any]], files: set[str]) -> dict[str, dict[str, str]]:
+    """Promote checks with a module-local lockfile, skipping ambiguous names."""
+    commands: dict[str, dict[str, str]] = {}
+    conflicts: set[str] = set()
+    for profile in profiles:
+        cwd = profile["cwd"]
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", cwd):
+            continue
+        source = Path(profile["source"]).name
+        locks: tuple[str, ...]
+        if source == "pyproject.toml":
+            locks = ("uv.lock",)
+        elif source == "package.json":
+            locks = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+        else:
+            continue
+        if sum(f"{cwd}/{name}" in files for name in locks) != 1:
+            continue
+        for action, spec in profile["commands"].items():
+            if action not in ("test", "lint", "typecheck", "build"):
+                continue
+            key = cwd.replace("/", "-") + "-" + action
+            if key in commands:
+                conflicts.add(key)
+            commands[key] = spec
+    return {key: spec for key, spec in commands.items() if key not in conflicts}
+
+
 def _module_profiles(root: Path, rel_files: list[str]) -> list[dict[str, Any]]:
     """Keep candidates scoped to their source. Never execute or copy script bodies."""
     profiles: list[dict[str, Any]] = []
+    files = set(rel_files)
+    hints = _ci_uv_commands(root, files) if any(path.endswith("/uv.lock") for path in files) else {}
     for rel in rel_files:
         cwd, _, name = rel.rpartition("/")
         if not cwd or name not in {"package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "requirements.txt"}:
@@ -145,6 +216,13 @@ def _module_profiles(root: Path, rel_files: list[str]) -> list[dict[str, Any]]:
             for tool, action, cmd in (("pytest", "test", "pytest"), ("ruff", "lint", "ruff check ."),
                                       ("mypy", "typecheck", "mypy .")):
                 if re.search(rf"(?m)^\s*\[tool\.{tool}[.\]]", raw):
+                    if f"{cwd}/uv.lock" in files:
+                        ci_checks = hints.get(cwd, set())
+                        if tool == "pytest" and "pytest -q" in ci_checks:
+                            cmd = "pytest -q"
+                        if tool == "mypy" and "mypy app tests" in ci_checks:
+                            cmd = "mypy app tests"
+                        cmd = "uv run --locked " + cmd
                     candidates[action] = cmd
         elif name == "go.mod":
             language = "Go"
@@ -394,6 +472,7 @@ def discover_project(repo: Path) -> dict[str, Any]:
 
     return {
         "moduleProfiles": module_profiles,
+        "moduleCommands": _module_commands(module_profiles, rel_set),
         "schemaVersion": 1,
         "discoveredAt": utc_now_iso(),
         "projectName": root.name,
@@ -419,6 +498,8 @@ def render_project_summary_markdown(profile: dict[str, Any]) -> str:
 
     cmd_lines = [
         f"- **{name}**: `{spec['command']}` (cwd: `{spec.get('cwd', '.')}`)"
+        if name not in profile.get("overriddenCommands", ())
+        else f"- **{name}**：见 `workflow.config.json` 中的项目配置"
         for name, spec in profile["commands"].items()
     ]
     if not cmd_lines:
@@ -458,6 +539,7 @@ def apply_discovery(
     """Generate/merge `workflow.config.json` and initialize `docs/PROJECT-SUMMARY.md` safely."""
     root = repo.resolve()
     profile = discover_project(root)
+    commands = {**profile["moduleCommands"], **profile["commands"]}
     writes: list[str] = []
     skipped: list[str] = []
 
@@ -468,7 +550,7 @@ def apply_discovery(
         errs = validate_config(cfg_obj)
         if errs:
             raise WorkflowError(ErrorCode.INVALID_CONFIG, "; ".join(errs))
-        merged_cmds = {**profile["commands"], **cfg_obj.get("commands", {})}
+        merged_cmds = {**commands, **cfg_obj.get("commands", {})}
         merged_docs = {**profile["documents"], **cfg_obj.get("documents", {})}
         new_cfg = {
             **cfg_obj,
@@ -479,7 +561,7 @@ def apply_discovery(
         new_cfg = {
             "schemaVersion": 1,
             "enabledCapabilities": [],
-            "commands": profile["commands"],
+            "commands": commands,
             "documents": dict(profile["documents"]),
             "extensions": {},
         }
@@ -511,7 +593,9 @@ def apply_discovery(
     if initialize:
         writes.append(summary_rel)
         if not dry_run:
-            atomic_write_bytes(summary_path, render_project_summary_markdown(profile).encode("utf-8"))
+            overrides = {k for k, spec in commands.items() if new_cfg["commands"][k] != spec}
+            summary = render_project_summary_markdown({**profile, "commands": commands, "overriddenCommands": overrides})
+            atomic_write_bytes(summary_path, summary.encode("utf-8"))
     else:
         skipped.append(summary_rel)
 

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -49,6 +50,33 @@ class StrictAuditTests(unittest.TestCase):
     def audit(self, *args):
         result = self.command("audit", "--strict", "--json", *args)
         return result.returncode, json.loads(result.stdout)
+
+    def test_overview_separates_strict_adoption_health_and_delivery(self):
+        doc = self.target / "docs/README.md"
+        doc.write_text("[Missing](missing.md)\n", encoding="utf-8")
+        original = self.manifest_path.read_bytes()
+        code, audit = self.audit()
+        self.assertEqual(code, 0, audit)
+        self.assertNotIn("health", audit)
+        result = self.command("audit", "--overview", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["result"], "ready")
+        self.assertEqual(report["warnings"], [])
+        self.assertEqual(report["health"]["result"], "warning")
+        self.assertIn("capability.empty", {i["code"] for i in report["health"]["doctor"]["issues"]})
+        self.assertIn("budget.broken_doc_link", {i["code"] for i in report["health"]["budget"]["issues"]})
+        for key in ("result", "ci", "business", "remote", "production"):
+            self.assertEqual(report["delivery"][key], "unknown")
+        text = self.command("audit", "--overview", check=True).stdout
+        for label in ("严格接入审计", "项目健康", "交付就绪度", "budget.broken_doc_link", "capability.empty"):
+            self.assertIn(label, text)
+        self.assertEqual(self.manifest_path.read_bytes(), original)
+        self.manifest["onboarding"]["lastAuditAt"] = None
+        self.save_manifest()
+        warning = self.command("audit", "--overview", "--json")
+        self.assertEqual(warning.returncode, 1, warning.stderr)
+        self.assertEqual(json.loads(warning.stdout)["result"], "warning")
 
     def test_only_declared_shared_paths_pass_and_content_is_checked(self):
         task_board = "docs/TASKS.md"
@@ -135,3 +163,29 @@ class StrictAuditTests(unittest.TestCase):
         code, report = self.audit("--reviewed-guard-sha256", installed_hash)
         self.assertEqual(code, 1)
         self.assertTrue(report["errors"])
+
+
+class OverviewCLITests(unittest.TestCase):
+    def test_overview_uses_bundled_scripts_and_retains_pending_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp).resolve()
+            cli = [sys.executable, "-B", str(ROOT / "scripts/workflow.py")]
+            subprocess.run(
+                [*cli, "install", "--target", repo, "--non-interactive", "--packs", "feature-catalog"],
+                capture_output=True, check=True,
+            )
+            marker = repo / "ran"
+            for name in ("workflow_check.py", "workflow_assist.py", "workflow_config.py", "feature_catalog.py"):
+                (repo / "scripts" / name).write_text(
+                    f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8"
+                )
+            result = subprocess.run(
+                [*cli, "audit", "--target", repo, "--overview", "--json"],
+                cwd=repo, capture_output=True, encoding="utf-8",
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["result"], "pending")
+            self.assertTrue(any("feature-catalog" in w for w in report["warnings"]))
+            self.assertEqual(report["health"]["doctor"]["onboarding"]["status"], "pending")
+            self.assertFalse(marker.exists())

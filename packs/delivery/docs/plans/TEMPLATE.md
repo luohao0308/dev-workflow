@@ -26,24 +26,23 @@ _状态：draft | awaiting_user_confirmation | approved | in_progress | complete
 - 运行事实：
 - Unknown：
 
-## 4. 规模判定与用户确认
+## 4. 交付方式与用户确认
 
-- 规模：small / large
+- 交付方式：整体或分阶段
 - 触发信号：
 - 确认状态：not_required / awaiting_user_confirmation / approved
 - 用户确认时间或消息指针：
 - 用户调整：
 - Issue（feature/bug/security/跨模块时）：
 
-大型计划确认前先在对话中列出以下切片，不开始实现：
+仅在触发确认门时先在对话中展示方案并等待确认。整体交付可以省略切片表和实施切片段。
 
 | 切片 | 目标结果 | 修改范围 | 依赖 | 验收方式 | 回退点 | 状态 |
 |---|---|---|---|---|---|---|
-| S1 |  |  |  |  |  | pending |
-| S2 |  |  | S1 |  |  | pending |
+| <!-- ID --> |  |  |  |  |  | pending |
 
 状态只允许 `pending`、`in_progress`、`completed`、`blocked`，且同一时间最多一个切片为 `in_progress`。
-需要更多切片时复制 S2 行和对应的实施段，最多扩展到 S6。
+按独立验收和实际依赖增减行及对应实施段。
 
 ## 5. 原则与决策
 
@@ -55,15 +54,7 @@ _状态：draft | awaiting_user_confirmation | approved | in_progress | complete
 
 ## 6. 实施切片
 
-### S1：<!-- 名称 -->
-
-- 状态：pending
-- 修改范围：
-- 步骤：
-- 切片验收：
-- 回退点：
-
-### S2：<!-- 名称 -->
+### <!-- ID 和名称 -->
 
 - 状态：pending
 - 修改范围：
@@ -122,8 +113,8 @@ _状态：draft | awaiting_user_confirmation | approved | in_progress | complete
 
 ## 13. 完成定义
 
-- [ ] 大型计划已获得用户确认并记录切片版本，或本计划已标记为 `small / not_required`。
-- [ ] 所有切片验收通过，且过程状态按顺序更新。
+- [ ] 已核对确认条件，按实际情况记录批准的方案版本或标记 `not_required`。
+- [ ] 整体成果验收通过，分阶段时各切片状态按顺序更新。
 - [ ] 适用测试、构建、迁移、重启和冒烟通过。
 - [ ] 契约、文档和长期知识已同步。
 - [ ] 最终证据、SHA/产物身份和剩余风险已记录。

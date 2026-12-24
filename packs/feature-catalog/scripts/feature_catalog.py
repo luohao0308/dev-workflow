@@ -17,10 +17,11 @@ import re
 import sys
 import tempfile
 from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, NoReturn
 
 
 def _infer_root() -> Path:
@@ -32,6 +33,8 @@ def _infer_root() -> Path:
 
 
 DEFAULT_ROOT = _infer_root()
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
 DEFAULT_CATALOG = Path("docs/development/ai/feature-catalog.json")
 DEFAULT_SCHEMA = Path("docs/development/ai/feature-catalog.schema.json")
 DEFAULT_TEMPLATE = Path("docs/development/ai/feature-catalog.template.json")
@@ -68,7 +71,7 @@ class CatalogPaths:
     matrix: Path
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     raise CatalogError(message)
 
 
@@ -78,7 +81,7 @@ def _is_string(value: Any, field: str, allow_empty: bool = False) -> str:
     return value
 
 
-def _string_list(value: Any, field: str) -> List[str]:
+def _string_list(value: Any, field: str) -> list[str]:
     if not isinstance(value, list):
         _fail(f"{field} must be an array")
     result = [_is_string(item, f"{field}[]") for item in value]
@@ -103,11 +106,11 @@ def _safe_path(value: str, root: Path, field: str, must_exist: bool = True) -> P
 
 
 def resolve_paths(
-    root_value: Optional[str] = None,
-    catalog_value: Optional[str] = None,
-    schema_value: Optional[str] = None,
-    template_value: Optional[str] = None,
-    matrix_value: Optional[str] = None,
+    root_value: str | None = None,
+    catalog_value: str | None = None,
+    schema_value: str | None = None,
+    template_value: str | None = None,
+    matrix_value: str | None = None,
 ) -> CatalogPaths:
     if root_value:
         root = Path(root_value).expanduser().resolve()
@@ -116,7 +119,7 @@ def resolve_paths(
     if not root.is_dir():
         _fail(f"repository root does not exist: {root}")
 
-    def select(value: Optional[str], default: Path, field: str) -> Path:
+    def select(value: str | None, default: Path, field: str) -> Path:
         selected = value or str(default)
         return _safe_path(selected, root, field, must_exist=False)
 
@@ -129,7 +132,7 @@ def resolve_paths(
     )
 
 
-def _load_json(path: Path, label: str) -> Dict[str, Any]:
+def _load_json(path: Path, label: str) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -152,10 +155,10 @@ def _validate_schema_document(paths: CatalogPaths) -> None:
         _fail("feature catalog schema must define item and evidence")
 
 
-def _validate_evidence(item_id: str, evidence: Any, root: Path) -> List[Dict[str, Any]]:
+def _validate_evidence(item_id: str, evidence: Any, root: Path) -> list[dict[str, Any]]:
     if not isinstance(evidence, list):
         _fail(f"{item_id}.evidence must be an array")
-    validated: List[Dict[str, Any]] = []
+    validated: list[dict[str, Any]] = []
     for index, raw in enumerate(evidence):
         if not isinstance(raw, dict):
             _fail(f"{item_id}.evidence[{index}] must be an object")
@@ -184,7 +187,7 @@ def _validate_evidence(item_id: str, evidence: Any, root: Path) -> List[Dict[str
     return validated
 
 
-def _validate_item(raw: Any, index: int, root: Path) -> Dict[str, Any]:
+def _validate_item(raw: Any, index: int, root: Path) -> dict[str, Any]:
     if not isinstance(raw, dict):
         _fail(f"items[{index}] must be an object")
     item_id = raw.get("id", f"items[{index}]")
@@ -257,7 +260,7 @@ def _validate_item(raw: Any, index: int, root: Path) -> Dict[str, Any]:
     return {**raw, "keywords": keywords, "platforms": platforms, "evidence": evidence}
 
 
-def validate_catalog_data(catalog: Any, paths: CatalogPaths) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+def validate_catalog_data(catalog: Any, paths: CatalogPaths) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     if not isinstance(catalog, dict):
         _fail("catalog must contain a JSON object")
     expected = {"schema_version", "catalog_version", "updated_at", "title", "items"}
@@ -278,7 +281,7 @@ def validate_catalog_data(catalog: Any, paths: CatalogPaths) -> Tuple[Dict[str, 
         _fail("catalog.items must be a non-empty array")
 
     items = [_validate_item(raw, index, paths.root) for index, raw in enumerate(catalog["items"])]
-    by_id: Dict[str, Dict[str, Any]] = {}
+    by_id: dict[str, dict[str, Any]] = {}
     for item in items:
         if item["id"] in by_id:
             _fail(f"duplicate item id: {item['id']}")
@@ -304,22 +307,22 @@ def validate_catalog_data(catalog: Any, paths: CatalogPaths) -> Tuple[Dict[str, 
     return catalog, by_id
 
 
-def load_catalog(paths: CatalogPaths) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+def load_catalog(paths: CatalogPaths) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     _validate_schema_document(paths)
     catalog = _load_json(paths.catalog, "feature catalog")
     return validate_catalog_data(catalog, paths)
 
 
-def _ordered_items(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _ordered_items(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     by_id = {item["id"]: item for item in items}
-    children: Dict[Optional[str], List[Dict[str, Any]]] = defaultdict(list)
+    children: dict[str | None, list[dict[str, Any]]] = defaultdict(list)
     for item in by_id.values():
         children[item["parent_id"]].append(item)
     for values in children.values():
         values.sort(key=lambda item: item["id"])
-    result: List[Dict[str, Any]] = []
+    result: list[dict[str, Any]] = []
 
-    def visit(parent_id: Optional[str]) -> None:
+    def visit(parent_id: str | None) -> None:
         for item in children.get(parent_id, []):
             result.append(item)
             visit(item["id"])
@@ -334,7 +337,7 @@ def _plain(value: str) -> str:
     return re.sub(r"\s+", " ", value).strip().casefold()
 
 
-def _search_score(item: Dict[str, Any], query: str) -> int:
+def _search_score(item: dict[str, Any], query: str) -> int:
     normalized = _plain(query)
     if not normalized:
         return 0
@@ -360,10 +363,21 @@ def query_catalog(
     paths: CatalogPaths,
     query: str,
     limit: int = 8,
-    platform: Optional[str] = None,
-    status: Optional[str] = None,
-    maturity: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+    platform: str | None = None,
+    status: str | None = None,
+    maturity: str | None = None,
+) -> list[dict[str, Any]]:
+    # In a distribution the Core helpers live separately. After installation
+    # they are siblings of this script. Never import from the --root argument.
+    scripts = Path(__file__).resolve().parent
+    if scripts.parent != DEFAULT_ROOT:
+        scripts = DEFAULT_ROOT / "core/scripts"
+    sys.path.insert(0, str(scripts))
+    try:
+        from workflow_search import matches_variant, query_phrases
+    finally:
+        sys.path.pop(0)
+
     _, by_id = load_catalog(paths)
     if limit < 1:
         _fail("query limit must be positive")
@@ -374,6 +388,7 @@ def query_catalog(
     if maturity is not None and maturity not in MATURITIES:
         _fail(f"unknown maturity filter: {maturity}")
 
+    literal, variants = query_phrases(query)
     scored = []
     for item in by_id.values():
         if platform is not None and platform not in item["platforms"]:
@@ -382,13 +397,19 @@ def query_catalog(
             continue
         if maturity is not None and item["maturity"] != maturity:
             continue
-        score = _search_score(item, query)
+        # A space between Chinese terms marks a split, not a field boundary.
+        score = _search_score(item, literal)
+        labels = (item["name"], *item["keywords"])
+        if not score and literal != query and any(_plain(query) in _plain(label) for label in labels):
+            score = 20
+        if not score and matches_variant(variants, labels):
+            score = 1
         if score > 0:
             scored.append((score, item))
     scored.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
 
-    selected: List[Dict[str, Any]] = []
-    selected_ids = set()
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
     for _, item in scored:
         candidate = [item]
         parent_id = item["parent_id"]
@@ -418,13 +439,13 @@ def _relative_display(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
-def _evidence_summary(item: Dict[str, Any]) -> str:
+def _evidence_summary(item: dict[str, Any]) -> str:
     if not item["evidence"]:
         return "—"
     return "; ".join(f"{entry['kind']}:{entry['result']}" for entry in item["evidence"])
 
 
-def _ancestor_label(item: Dict[str, Any], by_id: Dict[str, Dict[str, Any]]) -> str:
+def _ancestor_label(item: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> str:
     labels = [item["name"]]
     parent_id = item["parent_id"]
     while parent_id is not None:
@@ -434,7 +455,7 @@ def _ancestor_label(item: Dict[str, Any], by_id: Dict[str, Dict[str, Any]]) -> s
     return " / ".join(reversed(labels))
 
 
-def render_matrix(catalog: Dict[str, Any], by_id: Dict[str, Dict[str, Any]], paths: CatalogPaths) -> str:
+def render_matrix(catalog: dict[str, Any], by_id: dict[str, dict[str, Any]], paths: CatalogPaths) -> str:
     items = _ordered_items(by_id.values())
     domains = [item for item in items if item["level"] == "domain"]
     capabilities = [item for item in items if item["level"] == "capability"]
@@ -499,7 +520,7 @@ def render_matrix(catalog: Dict[str, Any], by_id: Dict[str, Dict[str, Any]], pat
     return "\n".join(lines)
 
 
-def _ancestors(item: Dict[str, Any], by_id: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _ancestors(item: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     result = []
     parent_id = item["parent_id"]
     while parent_id is not None:
@@ -540,7 +561,7 @@ def initialize(paths: CatalogPaths) -> None:
     print(f"initialized {_relative_display(paths.catalog, paths.root)}")
 
 
-def run_validate(paths: CatalogPaths) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+def run_validate(paths: CatalogPaths) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     catalog, by_id = load_catalog(paths)
     items = list(by_id.values())
     print(
@@ -552,7 +573,7 @@ def run_validate(paths: CatalogPaths) -> Tuple[Dict[str, Any], Dict[str, Dict[st
     return catalog, by_id
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate and render a project feature catalog.")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--init", action="store_true", help="Create the active catalog from the template without overwriting it.")

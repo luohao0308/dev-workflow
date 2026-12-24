@@ -13,11 +13,19 @@ python3 scripts/evaluate_workflow.py --baseline /tmp/workflow-before.json
 | 场景 ID | 检查目标 |
 |---|---|
 | resume | 找到活动任务和下一步 |
+| autonomy-resume | 同一任务恢复检查点中的 A2 确认要求，多任务未消歧时不继承 |
+| task-plan | 按任务 ID 规划，无需重传 A2 |
+| document-change | 仅修改 Markdown 时也能识别变动 |
+| idle | 有效空表返回空闲，区别于查找失败 |
 | contract-change | HEAD 不变时识别已修改的契约 |
 | ambiguous | 多任务不擅自选择 |
 | modules | 发现两个模块的技术栈与各自测试工作目录 |
 | knowledge | 只关联命中功能及其测试 |
+| chinese-word-order | 查询“下载报告”时定位“报告下载”和对应测试，排除“发票下载” |
 | light | 局部小改动仅保留一项验收，不带无关经验 |
+| independent-outcomes | 多个独立验收窗口按原顺序保留，数量不受检查数或模板限制 |
+| autonomy-override | 临时 A4 仍保留业务澄清要求 |
+| autonomy-boundary | 临时 A4 不改变项目 A1 偏好 |
 | repair | 失败证据触发修复建议 |
 | lessons | 跨模块缺陷修复命中零值经验 |
 

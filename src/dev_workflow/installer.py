@@ -18,6 +18,7 @@ from typing import Any
 
 from dev_workflow import find_distribution_root, read_distribution_version
 from dev_workflow.config import CAPABILITY_PACKS, run_config_action
+from dev_workflow.context_budget import check_context_budget
 from dev_workflow.errors import ErrorCode, WorkflowError
 from dev_workflow.lock import LifecycleLock, pending_upgrades
 from dev_workflow.primitives import (
@@ -1151,15 +1152,52 @@ def install_workflow(
     return 0, [header, *action_lines], stderr_warnings
 
 
+def _project_health(source_root: Path, target_root: Path) -> dict[str, Any]:
+    """Run the distribution's read-only diagnostics, never a target-provided helper."""
+    def unavailable(code: str, message: str) -> dict[str, Any]:
+        return {"result": "invalid", "issues": [{"code": code, "severity": "error", "message": message}]}
+
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable, "-E", "-s", "-B", "-X", "utf8",
+                str(source_root / "core/scripts/workflow_check.py"), "--repo", str(target_root), "--json",
+            ],
+            cwd=source_root,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=90,
+        )
+        doctor = json.loads(proc.stdout)
+        if (
+            not isinstance(doctor, dict)
+            or doctor.get("result") not in ("ready", "warning", "invalid")
+            or not isinstance(doctor.get("issues"), list)
+            or proc.returncode != int(doctor["result"] == "invalid")
+        ):
+            raise ValueError("invalid diagnostic result")
+    except (ValueError, OSError, subprocess.SubprocessError):
+        doctor = unavailable("doctor.unavailable", "分发端无法完成项目体检。")
+    try:
+        budget = check_context_budget(target_root)
+    except (OSError, ValueError, WorkflowError, RuntimeError, IndexError):
+        budget = unavailable("budget.unavailable", "无法完成文档预算检查。")
+    states = {doctor["result"], budget["result"]}
+    status = "invalid" if "invalid" in states else "warning" if "warning" in states else "healthy"
+    return {"result": status, "doctor": doctor, "budget": budget}
+
+
 def audit_workflow(
     *,
     target: Path,
     strict: bool = False,
+    overview: bool = False,
     dist_root: Path | None = None,
     shared_paths: tuple[str, ...] = (),
     reviewed_guard_sha256: str | None = None,
 ) -> tuple[int, dict[str, Any], list[str]]:
     """Run read-only structural, ownership, policy, Git exclude, and onboarding audit."""
+    strict = strict or overview
     source_root = find_distribution_root(dist_root)
     if is_linked(target):
         raise WorkflowError(ErrorCode.UNSAFE_PATH, f"目标目录不能是符号链接：{target}", exit_code=1)
@@ -1510,8 +1548,12 @@ def audit_workflow(
         if fc_script is None or not fc_script.is_file():
             errors.append("缺少 scripts/feature_catalog.py。")
         else:
+            if overview:
+                fc_script = source_root / "packs/feature-catalog/scripts/feature_catalog.py"
+            flags = ["-E", "-s", "-X", "utf8"] if overview else []
             proc = subprocess.run(
-                [sys.executable, "-B", str(fc_script), "--root", str(target_root), "--check"],
+                [sys.executable, "-B", *flags, str(fc_script), "--root", str(target_root), "--check"],
+                cwd=source_root if overview else None,
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
@@ -1584,7 +1626,7 @@ def audit_workflow(
         exit_code = 0
         lines.append("result: ready")
 
-    report = {
+    report: dict[str, Any] = {
         "target": str(target_root),
         "workflowVersion": manifest_version or None,
         "installedPacks": installed_packs,
@@ -1595,6 +1637,17 @@ def audit_workflow(
     }
     if notes:
         report["notes"] = notes
+    if overview:
+        health = _project_health(source_root, target_root)
+        report["health"] = health
+        report["delivery"] = dict.fromkeys(("result", "ci", "business", "remote", "production"), "unknown")
+        lines.append(f"严格接入审计：{result_state}（退出码 {exit_code}）")
+        lines.append(f"项目健康：{health['result']}")
+        for key, title in (("doctor", "项目体检"), ("budget", "文档预算")):
+            lines.append(f"  {title}：{health[key]['result']}")
+            for item in health[key]["issues"]:
+                lines.append(f"  [{item['code']}] {item['message']}")
+        lines.append("交付就绪度：未知。未验证业务验收、CI、远端和生产状态，不授予操作权限。")
     return exit_code, report, lines
 
 
@@ -2071,6 +2124,7 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
     raw = list(sys.argv[1:] if argv is None else argv)
     target: str | None = None
     strict = False
+    overview = False
     as_json = False
     shared_paths: list[str] = []
     reviewed_guard_sha256: str | None = None
@@ -2079,11 +2133,15 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
         while idx < len(raw):
             arg = raw[idx]
             if arg in ("-h", "--help"):
-                print("用法：bash scripts/audit.sh --target /path/to/project [--strict] [--json] "
-                      "[--shared-path PATH]... [--reviewed-guard-sha256 SHA256]")
+                print("用法：bash scripts/audit.sh --target /path/to/project [--strict] [--overview] [--json] "
+                      "[--shared-path PATH]... [--reviewed-guard-sha256 SHA256]\n"
+                      "  --overview  汇总严格接入审计、项目健康与交付状态。退出码仅表示严格接入结果。")
                 return 0
             if arg == "--strict":
                 strict = True
+                idx += 1
+            elif arg == "--overview":
+                overview = True
                 idx += 1
             elif arg == "--json":
                 as_json = True
@@ -2108,7 +2166,7 @@ def main_audit(argv: list[str] | None = None, *, dist_root: Path | None = None) 
         if not target:
             raise WorkflowError(ErrorCode.INVALID_ARGUMENTS, "必须提供 --target", exit_code=2)
         code, report, lines = audit_workflow(
-            target=Path(target), strict=strict, dist_root=dist_root,
+            target=Path(target), strict=strict, overview=overview, dist_root=dist_root,
             shared_paths=tuple(shared_paths), reviewed_guard_sha256=reviewed_guard_sha256,
         )
         if as_json:

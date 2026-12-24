@@ -4,7 +4,7 @@
 
 安装完成后，AI 日常只需自动读取目标项目中的 `AGENTS.md`；其他 Markdown 文件由 `AGENTS.md` 按任务引导读取。
 
-[版本记录与迁移说明](CHANGELOG.md) · [隔离试运行结果](docs/validation/V016-PILOTS.md)
+[0.17.0-rc.4 候选版与迁移说明](CHANGELOG.md) · [0.16 版隔离试运行结果](docs/validation/V016-PILOTS.md)
 
 ## 给 AI：自动接入当前项目
 
@@ -42,6 +42,23 @@
 - **“我新加了模块，帮我更新一下项目画像说明书”** → AI 扫描最新目录与命令并更新画像。
 - **“准备发个新版本 / 准备上线部署”** → AI 自动生成离线计划并列出待确认的官方标准命令，等你点头批准后再执行。
 
+接续已有任务时，AI 使用同一任务 ID 调用 `resume`、`plan --task T-001` 和 `checkpoint --task T-001`，自动延续更保守的临时档位。检查点支持指定的项目 Markdown，遗漏项可按参数序号核对。空任务板返回 `idle`。详见[任务接续](core/docs/WORKFLOW-CORE-REFERENCE.md#任务接续)。
+
+### 调节 AI 什么时候停下来问你
+
+可以直接说“这个项目以后用 A3，阶段完成后汇报一下就接着做”，也可以只说“这次我想每个阶段都看一下”。可以随时在对话里改变要求。
+
+| 档位 | AI 会连续做到哪里 | 可以这样说 |
+|---|---|---|
+| A1 精细控制 | 先确认方案，每个可验收的阶段结束后等你决定 | 这次每做完一个阶段都等我确认 |
+| A2 计划执行 | 计划确认一次，连续完成计划内各阶段 | 这个项目以后按我确认的计划一口气做完 |
+| A3 自主推进（默认） | 自行规划、调研、实施和验证，补齐验收必需的遗漏 | 这个项目以后用 A3，不用等我说继续 |
+| A4 目标驱动 | 在目标和预算内主动发现问题，用实验验证并调整路线，达到目标就交付 | 这次用 A4，自己排查导入失败的原因，把样本失败率降到 1% 以下 |
+
+只有明确指定长期偏好时才保存到本机当前工作区。优先采用本次任务的要求，其次是项目偏好，再次是启动环境变量 `DEV_WORKFLOW_AUTONOMY`，最后回落到 A3。说“查看当前档位”可以分别核对本任务的临时要求和项目默认值，说“清除项目档位”即可恢复继承。
+
+AI 在当前会话中按档位决定是否继续。遇到实质性方向取舍、缺少预算或授权仍会停下相关工作。档位不会让会话在后台常驻，也不会放宽 Git、部署或数据操作限制。命令与示例见[自主推进档位](core/docs/WORKFLOW-CORE-REFERENCE.md#自主推进档位)。已有项目按[升级指南](core/docs/WORKFLOW-UPGRADE.md)更新 Core 后即可使用，无需迁移项目配置。
+
 ## 分发仓库结构
 
 ```text
@@ -73,14 +90,14 @@ dev-workflow/
 Core 提供：
 
 - `AGENTS.md`：自动协作规则、首次项目扫描、规则分层、任务推进、安全和完成标准；
-- 大型计划拆分确认门：需要用户审阅路线、决定实质取舍或确认高风险边界时，先列出 `2-6` 个切片并等待确认。范围明确、可回退且能定向验证的跨模块任务直接推进；
+- [按结果拆分需求](core/docs/WORKFLOW-CORE-REFERENCE.md#按结果拆分需求)。能一次验收就直接做，按实际依赖、独立验收与回退边界决定分几项。数量不限。需要审阅路线、决定实质取舍或确认高风险边界时才触发大型计划确认门。
 - `docs/README.md`：文档导航与权威边界；
 - `docs/TASKS.md`：唯一任务状态源；
 - `docs/WORKING-CONTEXT.md`：当前主任务短期记忆；
 - `docs/WORKFLOW-ADOPTION.md`：首次接入状态、既有文档映射和审计记录；
 - `docs/PROJECT-SUMMARY.md`：仓库拓扑、模块、命令、契约、交付和风险画像；
 - `docs/project-memory/README.md`：本机/Agent 长期记忆说明（本机忽略，不是团队事实源）。
-- 自适应技术决策门：按 `L0/L1/L2` 控制分析深度；简单改动直接实现，新能力给出简短推荐，高风险边界先说明兼容、迁移、回滚和验证，再按已有授权规则继续。
+- 自适应技术决策门：按 `L0/L1/L2` 控制分析深度；简单改动沿用现有模式，新能力给出简短推荐，高风险边界先说明兼容、迁移、回滚和验证。各级都按档位和已有授权规则推进。
 
 ### 默认开发闭环
 
@@ -155,7 +172,7 @@ python3 scripts/workflow.py mcp --repo /path/to/project
 
 扫描不会因摘要中有占位文字就覆盖手写内容。默认只填充缺失或与安装记录完全匹配的初始模板，已有自定义摘要映射时不另建副本。
 
-静态扫描返回 `moduleProfiles`，按子模块列出语言、配置来源、候选命令和工作目录。候选命令未经执行，已有显式配置优先。两种扫描入口的 `--apply` 均保留已有能力选择，新配置默认不启用能力。核实后再显式采用配置和启用所需能力。
+静态扫描返回 `moduleProfiles`，按子模块列出语言、配置来源、候选命令和工作目录。`moduleCommands` 列出可写入配置草稿的模块级验证命令。有独立锁文件时，`--apply` 将受支持的 Python 和 JavaScript 检查按模块命名，例如 `backend-test`、`frontend-build`，保留各自的 `cwd`。对 uv 项目可识别常见 GitHub Actions 文件中明确工作目录下的固定检查写法。遇到动态脚本或重名冲突时不要据此推断完整 CI 行为。候选命令未经执行，已有显式配置优先。两种扫描入口的 `--apply` 均保留已有能力选择，新配置默认不启用能力。核实后再显式采用配置和启用所需能力。
 
 ## 项目体检、配置与可选 Skill
 
@@ -309,13 +326,26 @@ python3 scripts/feature_catalog.py --check
 
 # 只读返回匹配功能及其必要祖先；适合 AI 按当前任务加载最小上下文
 python3 scripts/feature_catalog.py --query "login release evidence"
+python3 scripts/feature_catalog.py --query "下载报告"
 ```
+
+中文查询支持两段短语交换顺序。例如“下载报告”也能命中“报告下载”。原文匹配优先，同义词可登记在 `keywords`。Core 的 `knowledge` 和 `plan` 使用相同的词序规则。
 
 这些命令主要服务 AI 协作和 CI 门禁，但人也可以直接使用。`--init` 和 `--generate` 会写项目文件，其余命令只读；查询还支持项目自定义的 `--platform` 标签，以及 `--status`、`--maturity`、`--limit` 和 `--json`。初始化后必须用当前项目事实替换模板示例，不能把模板状态当成产品完成情况。
 
 项目维护的活动清单 `docs/development/ai/feature-catalog.json` 和生成矩阵 `docs/FEATURE-MATRIX.md` 不属于安装器的文件清单；它们是项目数据，不会在重装或卸载流程包时被覆盖或删除。完整字段、成熟度门和 CI 接入方式见安装后的 `docs/development/ai/FEATURE-CATALOG.md`。
 
 ### 接入审计
+
+在分发目录运行 `python3 scripts/workflow.py audit --target /path/to/project --overview` 可同时查看三类信息。支持 `--json` 和 PowerShell 的 `-Overview`。汇总模式使用分发端自带的诊断和清单校验脚本。
+
+| 结果 | 判断范围 |
+|---|---|
+| `result` | 严格接入审计，决定退出码 |
+| `health.result` | 汇总项目体检和文档预算，告警详情见 `health.doctor.issues`、`health.budget.issues` |
+| `delivery.result` | 未核验的业务、远端、CI 与生产状态均为 `unknown`，不授予操作权限 |
+
+接入通过时仍可能有健康告警。检查这些告警并单独验证业务与交付条件。
 
 审计检查安装结构、流程包文件、核心标记、manifest、初始化状态和本地 Git exclude；安装了 `feature-catalog` 时还会只读运行目录校验与矩阵漂移检查。受管排除区块缺失、重复、标记倒序、最终 Git ignore 未生效，或包含 dev-workflow 内容的文件已经被 Git 跟踪时都会告警，strict 模式会失败。审计不会修改项目代码，也不会读取凭据。
 
@@ -329,7 +359,7 @@ bash ./scripts/audit.sh --target /path/to/project
 
 审计退出码：`0` 表示结构正常且接入状态为 `ready`，`1` 表示安装损坏或缺少必要文件，`2` 表示安装存在但接入状态仍为 `pending` 或 `blocked`。可选的 `-Strict` / `--strict` 会把占位内容、版本落后等告警也视为退出码 `1`。
 
-安装了 `feature-catalog` 时，审计会调用目标项目自己的 `scripts/feature_catalog.py --check`。接入状态为 `pending` 或 `blocked` 时，活动清单缺失、矩阵缺失或检查失败记为告警；状态为 `ready` 时记为错误并返回 `1`。因此项目可以先完成画像和清单初始化，再把 onboarding 切换为 `ready`。
+安装了 `feature-catalog` 时，未使用汇总模式的审计会调用目标项目自己的 `scripts/feature_catalog.py --check`。接入状态为 `pending` 或 `blocked` 时，活动清单缺失、矩阵缺失或检查失败记为告警；状态为 `ready` 时记为错误并返回 `1`。因此项目可以先完成画像和清单初始化，再把 onboarding 切换为 `ready`。
 
 ### Bash 版本兼容
 

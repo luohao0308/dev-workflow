@@ -11,6 +11,7 @@ from pathlib import Path
 from workflow_config import resolve_configuration, safe_path
 from workflow_dependencies import dependency_impact
 from workflow_resume import PRIVATE, read
+from workflow_search import matches_variant, query_phrases
 
 CATALOG = "docs/development/ai/feature-catalog.json"
 DOCUMENTS = {
@@ -21,6 +22,7 @@ DOCUMENTS = {
 }
 FIELDS = ("code_paths", "spec_paths", "test_paths")
 LIMIT = 128
+FEATURE_LIMIT = 16
 
 
 def changes(root: Path, issues: list[str]) -> list[str]:
@@ -203,10 +205,16 @@ def knowledge(
     features: list[dict] = []
     review = set()
     seeds = set(scoped)
+    literal, variants = query_phrases(query)
+    folded = query.casefold()
+    direct: list[tuple[dict, set[str]]] = []
+    related: list[tuple[dict, set[str]]] = []
     for item in catalog(root, issues):
-        by_name = query and (
-            query.casefold() in {v.casefold() for v in (item["id"], *item.get("task_ids", []))}
-            or any(query.casefold() in v.casefold() for v in (item["name"], *item.get("keywords", [])))
+        labels = (item["name"], *item.get("keywords", []))
+        by_name = folded and (
+            folded in {v.casefold() for v in (item["id"], *item.get("task_ids", []))}
+            or any(folded in v.casefold() for v in labels)
+            or (literal != query and any(literal in v for v in labels))
         )
         matches = {
             p
@@ -214,9 +222,15 @@ def knowledge(
             for p in item.get(key, [])
             if any(path == p or path.startswith(p.rstrip("/") + "/") for path in scoped)
         }
-        if not by_name and not matches:
-            continue
-        if len(features) >= 16:
+        if by_name or matches:
+            direct.append((item, matches))
+            if len(direct) > FEATURE_LIMIT:
+                break
+        elif len(related) <= FEATURE_LIMIT and matches_variant(variants, labels):
+            related.append((item, matches))
+    # Literal and path matches have first claim on the limited feature budget.
+    for item, matches in direct + related:
+        if len(features) >= FEATURE_LIMIT:
             issues.append("features.truncated")
             break
         terms.add(item["id"])
