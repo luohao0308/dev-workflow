@@ -44,7 +44,10 @@ python3 scripts/feature_catalog.py --validate
 python3 scripts/feature_catalog.py --generate
 python3 scripts/feature_catalog.py --check
 python3 scripts/feature_catalog.py --query "release evidence"
+python3 scripts/feature_catalog.py --query "下载报告"
 ```
+
+中文查询优先保留原文命中。对 4 至 24 个汉字的短语，工具还会尝试交换两段各至少两个字的顺序。可以用空格明确分段，如“下载 评测报告”。换序后的短语必须完整出现在同一个名称或关键词中，不会仅凭“下载”命中“发票下载”。同义词和常用别名请写入 `keywords`，例如将“报表导出”列为“报告下载”的别名。该规则也用于 Core 的 `knowledge` 和 `plan`。
 
 `--check` 同时验证清单语义和矩阵漂移。查询结果优先返回匹配功能及其必要祖先，
 不会把整个目录倾倒给 AI。路径必须是仓库内相对路径，证据引用必须可追溯到项目文件。

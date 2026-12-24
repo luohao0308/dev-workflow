@@ -3,6 +3,7 @@
 
 Installed automatically with Core so AI agents in ANY target repository can
 execute natural-language user requests without the user typing CLI commands:
+- `autonomy`: read or set how far to proceed between user decisions
 - `discover`: 1-second static repo profiler & `PROJECT-SUMMARY.md` / `workflow.config.json` initializer
 - `lessons`: select general engineering lessons or screen one local candidate
 - `plan`: combine task scope, risk and acceptance evidence into a verification plan
@@ -44,7 +45,7 @@ from workflow_config import (  # noqa: E402
     safe_path,
     validate_config,
 )
-from workflow_lock import linked  # noqa: E402
+from workflow_lock import LifecycleLock, linked, pending_upgrades  # noqa: E402
 
 SKIP_DIRS = {
     ".git",
@@ -110,7 +111,118 @@ def _atomic_write(path: Path, data: bytes, *, mode: int | None = None) -> None:
         raise
 
 
-def _iter_files(root: Path, *, max_depth: int = 3, max_files: int = 1500) -> list[Path]:
+AUTONOMY = {"A1": "精细控制", "A2": "计划执行", "A3": "自主推进", "A4": "目标驱动"}
+
+
+def _project_level(path: Path) -> str | None:
+    if linked(path):
+        raise ValueError("linked autonomy preference")
+    root = path.parent.parent
+    if any((p / ".git").exists() for p in (root, *root.parents)):
+        # Protect missing tracked files and case aliases on macOS and Windows.
+        git_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        try:
+            tracked = subprocess.check_output(
+                [
+                    "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "ls-files", "-z",
+                    "--", ":(icase,literal)" + path.relative_to(root).as_posix(),
+                ],
+                cwd=root,
+                env=git_env,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("cannot verify local autonomy preference in Git") from exc
+        if tracked:
+            raise ValueError("autonomy preference must not be tracked by Git")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 4:
+        raise ValueError("unsafe or unrecognized autonomy preference")
+    value = path.read_bytes()
+    for level in AUTONOMY:
+        if value in (level.encode(), (level + "\n").encode(), (level + "\r\n").encode()):
+            return level
+    raise ValueError("invalid project autonomy preference, expected A1 through A4")
+
+
+def _autonomy(root: Path, task: str | None, *, setting: str | None = None, reset: bool = False) -> dict:
+    """Resolve collaboration preferences only. Never change execution permissions."""
+    if not root.is_dir():
+        raise ValueError("expected a project directory")
+    path = root / ".dev-workflow/autonomy.txt"
+    if not task:
+        # The outer index cannot attest to files inside a separate metadata repository.
+        nested = path.parent / ".git"
+        if linked(path.parent) or linked(nested) or nested.exists():
+            raise ValueError("expected a local, unlinked .dev-workflow directory outside nested Git repositories")
+
+    def inherited() -> tuple[str, str]:
+        value = os.environ.get("DEV_WORKFLOW_AUTONOMY")
+        if value is None:
+            return "A3", "default"
+        if value not in AUTONOMY:
+            raise ValueError("DEV_WORKFLOW_AUTONOMY must be A1 through A4")
+        return value, "environment"
+
+    if setting or reset:
+        with LifecycleLock(root, "autonomy"):
+            if pending_upgrades(root):
+                raise ValueError("resolve the pending workflow upgrade before changing autonomy")
+            current = _project_level(path)
+            if setting:
+                if current != setting:
+                    _atomic_write(path, (setting + "\n").encode(), mode=0o600)
+                level, source = setting, "project"
+            else:
+                level, source = inherited()
+                if current is not None:
+                    path.unlink()
+    elif task:
+        level, source = task, "task"
+    elif project := _project_level(path):
+        level, source = project, "project"
+    else:
+        level, source = inherited()
+    return {
+        "level": level,
+        "name": AUTONOMY[level],
+        "source": source,
+        "confirmPlan": level in ("A1", "A2"),
+        "continueWhen": ["plannedStage", "requiredGap", "goalExploration"][: int(level[1]) - 1],
+    }
+
+
+def _task_policy(root: Path, override: str | None, handoff: dict) -> dict:
+    """A verified task preference can narrow the default, never increase it."""
+    if not override and {"context.invalid", "checkpoint.invalid", "checkpoint.autonomy_invalid"}.intersection(handoff.get("issues", [])):
+        return {"source": "invalid", "error": "check the task checkpoint and its taskAutonomy"}
+    try:
+        policy = _autonomy(root, override)
+    except (OSError, ValueError):
+        return {"source": "invalid", "error": "check workflow_assist.py autonomy"}
+    saved = handoff.get("checkpointAutonomy")
+    if not override and saved in AUTONOMY and saved <= policy["level"]:
+        return {**_autonomy(root, saved), "source": "checkpoint"}
+    return policy
+
+
+def _project_root() -> Path:
+    """An installed helper belongs to its project. Standalone copies use the caller's directory."""
+    project = Path(__file__).resolve().parents[1]
+    if (project / ".dev-workflow/manifest.json").is_file():
+        return project
+    return Path.cwd().resolve()
+
+
+SCAN_LIMIT = 1500
+
+
+def _iter_files(root: Path, *, max_depth: int = 3, max_files: int = SCAN_LIMIT) -> list[Path]:
     out: list[Path] = []
 
     def _walk(cur: Path, depth: int) -> None:
@@ -147,9 +259,80 @@ def _detect_package_manager(root: Path, workspace: Path | None = None) -> str:
     return "npm"
 
 
+def _ci_uv_commands(root: Path, files: set[str]) -> dict[str, set[str]]:
+    """Recognize only fixed uv checks in simple GitHub jobs with a literal default cwd."""
+    hints: dict[str, set[str]] = {}
+    for name in ("ci.yml", "ci.yaml", "checks.yml", "checks.yaml"):
+        source = ".github/workflows/" + name
+        if source not in files:
+            continue
+        try:
+            with (root / source).open("rb") as stream:
+                data = stream.read(131073)
+            if len(data) > 131072:
+                continue
+            text = data.decode("utf-8").replace("\r\n", "\n")
+        except (OSError, UnicodeError):
+            continue
+        # Do not infer through step overrides, expressions or alternative YAML layouts.
+        jobs = ("\n" + text).partition("\njobs:\n")[2]
+        for job in re.split(r"(?m)^ {0,2}[^ \n][^\n]*$", jobs)[1:]:
+            cwd = re.search(r"(?m)^    defaults:\n      run:\n        working-directory: (?:\./)?([\w./-]+) *$", job)
+            if not cwd or job.count("working-directory:") != 1:
+                continue
+            steps = job.partition("\n    steps:\n")[2]
+            for step in re.finditer(r"(?m)^(?:      - |        )run: (.+)$", steps):
+                script = [step[1].strip()]
+                if script == ["|"]:
+                    block = re.match(r"(?:\n(?: {10}[^\n]*| *$))+", steps[step.end():], re.M)
+                    if not block:
+                        continue
+                    script = [line.strip() for line in block[0].splitlines() if line.strip()]
+                # A cd, shell expression or unknown wrapper invalidates the entire block.
+                if not all(re.fullmatch(
+                    r'uv run --locked (?:pytest -q|mypy app tests|ruff check \.|ruff format --check \.)'
+                    r'|(?:[A-Z_]+="\$[A-Z_]+" )?uv run --locked alembic (?:check|upgrade head)', line
+                ) for line in script):
+                    continue
+                for line in script:
+                    if line in ("uv run --locked pytest -q", "uv run --locked mypy app tests"):
+                        hints.setdefault(cwd[1], set()).add(line.removeprefix("uv run --locked "))
+    return hints
+
+
+def _module_commands(profiles: list[dict[str, Any]], files: set[str]) -> dict[str, dict[str, str]]:
+    """Promote checks with a module-local lockfile, skipping ambiguous names."""
+    commands: dict[str, dict[str, str]] = {}
+    conflicts: set[str] = set()
+    for profile in profiles:
+        cwd = profile["cwd"]
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_./-]*", cwd):
+            continue
+        source = Path(profile["source"]).name
+        locks: tuple[str, ...]
+        if source == "pyproject.toml":
+            locks = ("uv.lock",)
+        elif source == "package.json":
+            locks = ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")
+        else:
+            continue
+        if sum(f"{cwd}/{name}" in files for name in locks) != 1:
+            continue
+        for action, spec in profile["commands"].items():
+            if action not in ("test", "lint", "typecheck", "build"):
+                continue
+            key = cwd.replace("/", "-") + "-" + action
+            if key in commands:
+                conflicts.add(key)
+            commands[key] = spec
+    return {key: spec for key, spec in commands.items() if key not in conflicts}
+
+
 def _module_profiles(root: Path, rel_files: list[str]) -> list[dict[str, Any]]:
     """Keep candidates scoped to their source. Never execute or copy script bodies."""
     profiles: list[dict[str, Any]] = []
+    files = set(rel_files)
+    hints = _ci_uv_commands(root, files) if any(path.endswith("/uv.lock") for path in files) else {}
     for rel in rel_files:
         cwd, _, name = rel.rpartition("/")
         if not cwd or name not in {"package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "requirements.txt"}:
@@ -193,6 +376,13 @@ def _module_profiles(root: Path, rel_files: list[str]) -> list[dict[str, Any]]:
             for tool, action, cmd in (("pytest", "test", "pytest"), ("ruff", "lint", "ruff check ."),
                                       ("mypy", "typecheck", "mypy .")):
                 if re.search(rf"(?m)^\s*\[tool\.{tool}[.\]]", raw):
+                    if f"{cwd}/uv.lock" in files:
+                        ci_checks = hints.get(cwd, set())
+                        if tool == "pytest" and "pytest -q" in ci_checks:
+                            cmd = "pytest -q"
+                        if tool == "mypy" and "mypy app tests" in ci_checks:
+                            cmd = "mypy app tests"
+                        cmd = "uv run --locked " + cmd
                     candidates[action] = cmd
         elif name == "go.mod":
             language = "Go"
@@ -345,6 +535,7 @@ def discover(root: Path) -> dict[str, Any]:
 
     return {
         "moduleProfiles": module_profiles,
+        "moduleCommands": _module_commands(module_profiles, rel_set),
         "schemaVersion": 1,
         "discoveredAt": _utc_now(),
         "projectName": root.name,
@@ -360,6 +551,7 @@ def discover(root: Path) -> dict[str, Any]:
 
 def apply_discover(root: Path, *, force_summary: bool = False, dry_run: bool = False) -> dict[str, Any]:
     prof = discover(root)
+    commands = {**prof["moduleCommands"], **prof["commands"]}
     writes: list[str] = []
     cfg_path = safe_path(root, CONFIG_NAME)
     cfg = None
@@ -369,14 +561,14 @@ def apply_discover(root: Path, *, force_summary: bool = False, dry_run: bool = F
             raise ValueError("Existing workflow.config.json is invalid")
         new_cfg = {
             **cfg,
-            "commands": {**prof["commands"], **cfg.get("commands", {})},
+            "commands": {**commands, **cfg.get("commands", {})},
             "documents": {**prof["documents"], **cfg.get("documents", {})},
         }
     else:
         new_cfg = {
             "schemaVersion": 1,
             "enabledCapabilities": [],
-            "commands": prof["commands"],
+            "commands": commands,
             "documents": dict(prof["documents"]),
             "extensions": {},
         }
@@ -402,7 +594,11 @@ def apply_discover(root: Path, *, force_summary: bool = False, dry_run: bool = F
                 and entries[0].get("installedSha256") == fingerprint(summary_path)
             )
     if initialize:
-        cmds_md = "\n".join(f"- **{k}**: `{v['command']}` (cwd: `{v.get('cwd', '.')}`)" for k, v in prof["commands"].items()) or "- Unknown"
+        cmds_md = "\n".join(
+            f"- **{k}**: `{v['command']}` (cwd: `{v.get('cwd', '.')}`)"
+            if new_cfg["commands"][k] == v else f"- **{k}**：见 `workflow.config.json` 中的项目配置"
+            for k, v in commands.items()
+        ) or "- Unknown"
         md = (
             f"# 项目画像摘要（Project Summary）\n\n"
             f"- **项目名称**: `{prof['projectName']}`\n"
@@ -652,6 +848,15 @@ def manage_hooks(root: Path, action: str, targets: list[str], *, dry_run: bool =
     return {"dryRun": dry_run, "actions": actions}
 
 
+class _StoreOnce(argparse.Action):
+    """Reject conflicting project, task or level arguments before doing any work."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "may only be specified once")
+        setattr(namespace, self.dest, values)
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
@@ -664,6 +869,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    autonomy = sub.add_parser("autonomy", allow_abbrev=False, help="Show or change how often to ask before continuing")
+    autonomy.add_argument("--repo", type=Path, action=_StoreOnce)
+    choice = autonomy.add_mutually_exclusive_group()
+    choice.add_argument("--set", choices=AUTONOMY, action=_StoreOnce, help="Save a local project preference")
+    choice.add_argument("--reset", action="store_true", help="Return to the inherited default")
+    choice.add_argument("--task", choices=AUTONOMY, action=_StoreOnce, help="Resolve a one-task override without saving it")
+
     p_disc = sub.add_parser("discover")
     p_disc.add_argument("--repo", type=Path, default=Path.cwd())
     p_disc.add_argument("--apply", action="store_true")
@@ -672,19 +884,23 @@ def main(argv: list[str] | None = None) -> int:
     p_disc.add_argument("--json", action="store_true")
 
     for name in ("checkpoint", "resume"):
-        handoff = sub.add_parser(name)
-        handoff.add_argument("--repo", type=Path, default=Path.cwd())
-        handoff.add_argument("--task", required=name == "checkpoint")
+        handoff = sub.add_parser(name, allow_abbrev=False)
+        handoff.add_argument("--repo", type=Path, action=_StoreOnce)
+        handoff.add_argument("--task", action=_StoreOnce, required=name == "checkpoint")
         if name == "checkpoint":
             handoff.add_argument("--track", action="append", required=True)
+        handoff.add_argument("--autonomy", choices=AUTONOMY, action=_StoreOnce, help="One-task override")
 
     lookup = sub.add_parser("knowledge", help="Read-only feature and change impact lookup")
-    planner = sub.add_parser("plan", help="Read-only adaptive verification plan")
+    planner = sub.add_parser("plan", allow_abbrev=False, help="Read-only adaptive verification plan")
     for command in (lookup, planner):
-        command.add_argument("--repo", type=Path, default=Path.cwd())
+        command.add_argument("--repo", type=Path, action=_StoreOnce)
         command.add_argument("--path", action="append", default=[], help="Repo-relative task file")
         command.add_argument("--query", help="Feature name, keyword or task ID")
+    planner.add_argument("--task", action=_StoreOnce, help="Inherit a named active task's checkpoint preference")
+    planner.add_argument("--autonomy", choices=AUTONOMY, action=_StoreOnce, help="One-task override")
     planner.add_argument("--touch", action="append", default=[], help="Repeat for each risk category in the Core reference")
+    planner.add_argument("--outcome", action="append", default=[], help="Independent deliverable, in dependency order")
     planner.add_argument("--criterion", action="append", default=[], help="One observable acceptance condition")
     planner.add_argument("--question", action="append", default=[], help="Unresolved product decision")
     planner.add_argument("--results", action="store_true", help="Read a JSON map of check results from stdin")
@@ -722,31 +938,48 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
-    root = args.repo.resolve()
-    if args.cmd in ("checkpoint", "resume"):
-        from workflow_resume import checkpoint, resume
-
-        if args.cmd == "checkpoint":
-            try:
-                print("checkpoint: " + json.dumps(checkpoint(root, args.task, args.track)))
-            except ValueError as exc:
-                parser.error(str(exc))
-        else:
-            print(json.dumps(resume(root, args.task), ensure_ascii=False, indent=2))
+    root = args.repo.resolve() if args.repo is not None else _project_root()
+    if args.cmd == "autonomy":
+        try:
+            policy = _autonomy(root, args.task, setting=args.set, reset=args.reset)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(policy, ensure_ascii=False, indent=2))
         return 0
+    if args.cmd in ("plan", "checkpoint", "resume"):
+        from workflow_resume import TASK_ID, checkpoint, resume
+
+        if args.task is not None and not TASK_ID.fullmatch(args.task):
+            parser.error("invalid task ID")
+        # An unscoped plan must not borrow another task's preference.
+        handoff_report = resume(root, args.task) if args.task or args.cmd == "resume" else {}
+        policy = _task_policy(root, args.autonomy, handoff_report)
+        if args.cmd == "resume":
+            handoff_report["autonomy"] = policy
+            print(json.dumps(handoff_report, ensure_ascii=False, indent=2))
+            return 0
+        if args.cmd == "checkpoint":
+            if policy["source"] == "invalid":
+                parser.error(policy["error"])
+            snap = checkpoint(root, args.task, args.track)
+            if policy["source"] in ("task", "checkpoint"):
+                snap["taskAutonomy"] = policy["level"]
+            print("checkpoint: " + json.dumps(snap))
+            return 0
     if args.cmd in ("knowledge", "plan"):
         from workflow_knowledge import knowledge
 
         if args.query is not None and not args.query.strip():
             parser.error("empty query")
-        files = [f.relative_to(root).as_posix() for f in _iter_files(root)]
+        scanned = _iter_files(root, max_files=SCAN_LIMIT + 1)
+        files = [f.relative_to(root).as_posix() for f in scanned[:SCAN_LIMIT]]
         manifests = [
             {"source": f, "cwd": Path(f).parent.as_posix()}
             for f in files
             if Path(f).name in {"package.json", "pyproject.toml", "go.mod", "Cargo.toml", "pom.xml", "requirements.txt"}
         ]
         report = knowledge(root, manifests, args.path, (args.query or "").strip(), files)
-        if len(files) >= 1500:
+        if len(scanned) > SCAN_LIMIT:
             report["issues"].append("modules.scan_limit")
         if args.cmd == "plan":
             from workflow_lessons import select
@@ -754,8 +987,19 @@ def main(argv: list[str] | None = None) -> int:
 
             try:
                 results = parse_results(sys.stdin.read(65537)) if args.results else {}
-                report = plan(report, args.touch, args.criterion, args.question, results)
+                report = plan(
+                    report, args.touch, args.criterion, args.question, results, args.outcome,
+                    explicit_paths=bool(args.path),
+                )
                 report["lessons"] = select(report["touches"])
+                report["autonomy"] = policy
+                if args.task:
+                    report["handoff"] = {
+                        "task": args.task,
+                        "status": handoff_report["status"],
+                        "issues": handoff_report["issues"],
+                        "changed": handoff_report["changed"],
+                    }
             except (ValueError, RecursionError) as exc:
                 parser.error(str(exc))
         print(json.dumps(report, ensure_ascii=False, indent=2))

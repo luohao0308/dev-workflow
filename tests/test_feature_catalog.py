@@ -12,7 +12,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACK_ROOT = REPO_ROOT / "packs/feature-catalog"
 MODULE_PATH = PACK_ROOT / "scripts/feature_catalog.py"
@@ -235,6 +234,26 @@ class FeatureCatalogTests(unittest.TestCase):
         filtered = feature_catalog.query_catalog(self.paths, "login", platform="desktop")
         self.assertEqual(filtered, [])
         self.assertEqual(feature_catalog.query_catalog(self.paths, "nonexistent term"), [])
+
+    def test_chinese_word_order_keeps_filters_ancestors_and_literal_priority(self) -> None:
+        feature = self.catalog["items"][-1]
+        feature.update(id="reports", name="报告下载", keywords=["评测报告下载", "报表导出"])
+        self.catalog["items"].append(dict(feature, id="other", name="发票下载", summary="报告预览", keywords=[]))
+        self._write_catalog(self.catalog)
+        before = self.catalog_path.read_bytes()
+        for query in ("下载报告", "下载 报告", "下载评测报告", "导出报表", "报告下载", "报告 下载"):
+            with self.subTest(query=query):
+                rows = feature_catalog.query_catalog(self.paths, query, platform="web")
+                self.assertEqual([r["id"] for r in rows], ["reports", "identity", "product"])
+        for query in ("下载账单", "报告上传", "告报下载", "下载报告2026"):
+            self.assertEqual(feature_catalog.query_catalog(self.paths, query), [])
+        self.assertEqual(feature_catalog.query_catalog(self.paths, "下载报告", platform="desktop"), [])
+        self.assertEqual(self.catalog_path.read_bytes(), before)
+        self.catalog["items"].append(dict(feature, id="z-direct", name="下载报告", keywords=[]))
+        self._write_catalog(self.catalog)
+        for query in ("下载报告", "下载 报告"):
+            best = feature_catalog.query_catalog(self.paths, query, limit=1)
+            self.assertEqual([r["id"] for r in best], ["z-direct"])
 
     def test_init_creates_once_and_never_overwrites(self) -> None:
         self.catalog_path.unlink()

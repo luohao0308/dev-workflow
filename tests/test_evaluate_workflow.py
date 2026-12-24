@@ -30,8 +30,16 @@ class EvaluationTests(unittest.TestCase):
                     "ambiguous",
                     "modules",
                     "knowledge",
+                    "chinese-word-order",
                     "light",
                     "repair",
+                    "independent-outcomes",
+                    "autonomy-override",
+                    "autonomy-boundary",
+                    "autonomy-resume",
+                    "task-plan",
+                    "document-change",
+                    "idle",
                     "lessons",
                 }
                 <= result["scenarios"].keys()

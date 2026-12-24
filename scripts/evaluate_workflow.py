@@ -106,8 +106,8 @@ def exercise(repo: Path) -> dict:
             {
                 "schema_version": 1,
                 "items": [
-                    dict(level="feature", id=k, name=k, code_paths=[k], test_paths=[f"tests/{k}.py"])
-                    for k in ("api", "web")
+                    dict(level="feature", id=k, name=name, code_paths=[k], test_paths=[f"tests/{k}.py"])
+                    for k, name in (("api", "报告下载"), ("web", "发票下载"))
                 ],
             }
         ),
@@ -125,7 +125,19 @@ def exercise(repo: Path) -> dict:
             reason = f"{action}: {type(exc).__name__}"
         rows[key] = dict(status="fail", reason=reason, hint=hint)
 
-    checkpoint = run(*assist, "checkpoint", "--task", "T-1", "--track", spec)
+    write("docs/reports.md", "Version 1\n")
+    checkpoint = run(
+        *assist,
+        "checkpoint",
+        "--task",
+        "T-1",
+        "--track",
+        spec,
+        "--track",
+        "docs/reports.md",
+        "--autonomy",
+        "A2",
+    )
     write(
         "docs/WORKING-CONTEXT.md",
         "---\nstatus: active\ntask_id: T-1\nexpires: 2099-12-31\n"
@@ -138,6 +150,40 @@ def exercise(repo: Path) -> dict:
         "resume",
         lambda r: r["status"] == "matched" and r["task"] == "T-1" and r["nextStep"] == "Connect web",
     )
+    check(
+        "autonomy-resume",
+        "A stricter checkpoint should restore plan confirmation for this task",
+        "resume",
+        lambda r: (
+            r["autonomy"]["source"] == "checkpoint"
+            and r["autonomy"]["level"] == "A2"
+            and r["autonomy"]["confirmPlan"]
+        ),
+    )
+    check(
+        "task-plan",
+        "The named task should retain A2 without having to repeat the level",
+        "plan",
+        lambda r: (
+            r["autonomy"]["source"] == "checkpoint"
+            and r["autonomy"]["level"] == "A2"
+            and r["handoff"]["status"] == "matched"
+        ),
+        "--task",
+        "T-1",
+        "--path",
+        spec,
+        "--criterion",
+        "compatible",
+    )
+    write("docs/reports.md", "Version 2\n")
+    check(
+        "document-change",
+        "Detect a tracked Markdown change without a commit",
+        "resume",
+        lambda r: r["status"] == "review" and r["changed"] == ["docs/reports.md"],
+    )
+    write("docs/reports.md", "Version 1\n")
     write(spec, "openapi: 3.1.1\n")
     check(
         "contract-change",
@@ -150,7 +196,7 @@ def exercise(repo: Path) -> dict:
         "ambiguous",
         "Do not auto-select between active tasks",
         "resume",
-        lambda r: r["status"] == "ambiguous" and "nextStep" not in r,
+        lambda r: r["status"] == "ambiguous" and "nextStep" not in r and r["autonomy"]["level"] == "A3",
     )
     check(
         "modules",
@@ -174,6 +220,20 @@ def exercise(repo: Path) -> dict:
         "--path",
         spec,
     )
+    check(
+        "chinese-word-order",
+        "Match the complete reordered feature without including other downloads",
+        "plan",
+        lambda r: (
+            [f["id"] for f in r["impact"]["features"]] == ["api"]
+            and "tests/api.py" in r["impact"]["review"]
+            and r["nextAction"] == "verify"
+        ),
+        "--query",
+        "下载报告",
+        "--criterion",
+        "可识别报告归属",
+    )
     task = ("--path", "title.py", "--criterion", "title")
     check(
         "light",
@@ -182,10 +242,42 @@ def exercise(repo: Path) -> dict:
         lambda r: (
             r["level"] == "L0"
             and r["nextAction"] == "verify"
+            and r["breakdown"] == {"mode": "direct", "outcomes": []}
             and len(r["checks"]) == 1
             and r["lessons"] == []
         ),
         *task,
+    )
+    outcomes = [f"region {number}" for number in range(9)]
+    check(
+        "independent-outcomes",
+        "Preserve independent deliveries without deriving their number from the checks",
+        "plan",
+        lambda r: r["breakdown"] == {"mode": "staged", "outcomes": outcomes},
+        *task,
+        *(part for item in outcomes for part in ("--outcome", item)),
+    )
+    run(*assist, "autonomy", "--set", "A1")
+    check(
+        "autonomy-override",
+        "A4 should allow exploration but still require a missing product decision",
+        "plan",
+        lambda r: (
+            r["autonomy"]["source"] == "task"
+            and "goalExploration" in r["autonomy"]["continueWhen"]
+            and r["nextAction"] == "clarify"
+        ),
+        *task,
+        "--autonomy",
+        "A4",
+        "--question",
+        "public or private?",
+    )
+    check(
+        "autonomy-boundary",
+        "Temporary A4 must not carry over to other tasks",
+        "autonomy",
+        lambda r: r["source"] == "project" and r["level"] == "A1" and r["continueWhen"] == [],
     )
     check(
         "repair",
@@ -209,6 +301,13 @@ def exercise(repo: Path) -> dict:
         "cross-module",
         "--criterion",
         "value",
+    )
+    write("docs/TASKS.md", "## 进行中\n| ID | 任务 | 范围 | 上下文 | 阻塞 |\n|---|---|---|---|---|\n")
+    check(
+        "idle",
+        "A valid board with no active task should not signal a failed lookup",
+        "resume",
+        lambda r: r["status"] == "idle" and not r["candidates"] and "task.unverified" not in r["issues"],
     )
     return rows
 

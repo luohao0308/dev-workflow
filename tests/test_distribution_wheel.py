@@ -1,5 +1,6 @@
 """Check the actual wheel from a clean tree without network access."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -66,6 +67,16 @@ class DistributionTests(unittest.TestCase):
             cli("install", "--target", str(target), "--non-interactive", "--all-packs")
             self.assertTrue((target / "scripts/workflow_assist.py").is_file())
             self.assertTrue((target / "scripts/feature_catalog.py").is_file())
+            directory = target / "docs/development/ai"
+            catalog = json.loads((directory / "feature-catalog.template.json").read_bytes())
+            catalog["items"][-1]["name"] = "报告下载"
+            (directory / "feature-catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            matches = subprocess.check_output(
+                [sys.executable, "-B", "scripts/feature_catalog.py", "--query", "下载报告", "--json"],
+                cwd=target,
+                env=env,
+            )
+            self.assertEqual(json.loads(matches)[0]["name"], "报告下载")
             self.assertEqual(
                 (site / "dev_workflow/_assets/scripts/upgrade.py").read_bytes(),
                 (src / "scripts/upgrade.py").read_bytes(),

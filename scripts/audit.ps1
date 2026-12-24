@@ -9,7 +9,9 @@ param(
 
     [string[]]$SharedPath,
 
-    [string]$ReviewedGuardSha256
+    [string]$ReviewedGuardSha256,
+
+    [switch]$Overview
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +24,7 @@ if (-not $pyCmd) { throw 'dev-workflow audit requires Python 3.10+.' }
 
 $cliArgs = @('--target', $TargetPath)
 if ($Strict) { $cliArgs += '--strict' }
+if ($Overview) { $cliArgs += '--overview' }
 if ($Json) { $cliArgs += '--json' }
 foreach ($path in $SharedPath) { $cliArgs += @('--shared-path', $path) }
 if ($PSBoundParameters.ContainsKey('ReviewedGuardSha256')) {
