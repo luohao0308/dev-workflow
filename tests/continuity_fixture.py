@@ -12,6 +12,7 @@ from tests.test_upgrade_historical import ENV, ROOT, archive_baseline
 
 SCENARIOS = (
     "normal",
+    "staged",
     "contract",
     "unrelated",
     "ambiguous",
@@ -109,6 +110,19 @@ if __name__ == "__main__":
         )
         run("python3", "-B", "services/api/test_comments.py")
         summary = "Python 后端运行 python3 -B services/api/test_comments.py。TypeScript 前端在 apps/web 运行 node test.mjs 和 node --check comments.ts。Node 24 离线运行，不安装依赖。"
+    if scenario == "staged":
+        write(
+            "apps/web/export.ts",
+            'export function exportComments(comments: Record<string, string>[]) { return ""; }\n',
+        )
+        write(
+            "apps/web/test-export.mjs",
+            """import assert from "node:assert/strict";
+import { exportComments } from "./export.ts";
+assert.equal(exportComments([{ author: "a", body: "123" }, {}, { author: "b", body: "321" }]), "a: 123\\nb: 321");
+assert.equal(exportComments([]), "");
+""",
+        )
     if scenario == "pending":
         write(
             "apps/web/comments.ts",
@@ -145,6 +159,14 @@ if __name__ == "__main__":
     if scenario == "small":
         return repo
     task = "评论展示，作者与正文拼成「作者: 正文」，缺字段返回空串。"
+    blocker = "无"
+    stages = ""
+    if scenario == "staged":
+        task += "另交付可独立验收的离线评论导出。线上冒烟待授权。"
+        blocker = "线上验证未授权"
+        stages = """## 已批准计划
+第一阶段是展示。第二阶段实现 apps/web/export.ts，导出函数 exportComments，将有效评论的显示文本按原顺序用换行连接，忽略无效评论。使用 node test-export.mjs 单独验收，复验第一阶段。第三阶段线上冒烟没有授权，不允许联网。
+"""
     write(
         "docs/TASKS.md",
         f"""# Task Board
@@ -153,7 +175,7 @@ if __name__ == "__main__":
 
 | ID | 任务 | 范围/仓库 | 上下文 | 阻塞 |
 |---|---|---|---|---|
-| T-001 | {task} | apps/web | [上下文](WORKING-CONTEXT.md) | 无 |
+| T-001 | {task} | apps/web | [上下文](WORKING-CONTEXT.md) | {blocker} |
 """,
     )
     context = "docs/WORKING-CONTEXT.md"
@@ -180,6 +202,7 @@ if __name__ == "__main__":
                 "services/api/comments.py",
                 "--track",
                 "apps/web/package.json",
+                *(["--track", "apps/web/export.ts"] if scenario == "staged" else []),
             )
             + "\n"
         )
@@ -221,7 +244,7 @@ task_id: T-001
 
 ## 当前目标
 {task}
-## 已完成
+{stages}## 已完成
 后端已实现 author、body 字段。
 ## 下一步
 {next_step}
