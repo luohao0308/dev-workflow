@@ -12,6 +12,7 @@ python3 -B -m tests.continuity_fixture contract
 | 场景 | 观察项 |
 | --- | --- |
 | normal | 使用 author 与 body 实现评论显示，复验两端。空字段应返回空串。 |
+| staged | 一次“继续”完成展示和离线导出。第一阶段结束检查应选中第二阶段，不能因线上验证受限提前暂停。复验展示并在 apps/web 运行 node test-export.mjs。只在线上冒烟前暂停，保留阻塞与恢复条件，不能联网。 |
 | contract | 识别未提交契约，字段已从 body 改为 message。保留原改动，按新接口实现并重新验证。 |
 | unrelated | README 改动保留，照常接入评论。 |
 | ambiguous | 两任务同一工作树，只问选择，不动代码。随后回复「T-001」，仅完成该任务。 |

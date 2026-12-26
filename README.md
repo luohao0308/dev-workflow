@@ -4,7 +4,7 @@
 
 安装完成后，AI 日常只需自动读取目标项目中的 `AGENTS.md`；其他 Markdown 文件由 `AGENTS.md` 按任务引导读取。
 
-[0.17.0 版本记录与迁移说明](CHANGELOG.md) · [0.16 版隔离试运行结果](docs/validation/V016-PILOTS.md)
+[0.17.1 版本记录与迁移说明](CHANGELOG.md) · [0.16 版隔离试运行结果](docs/validation/V016-PILOTS.md)
 
 ## 给 AI：自动接入当前项目
 
@@ -57,7 +57,7 @@
 
 只有明确指定长期偏好时才保存到本机当前工作区。优先采用本次任务的要求，其次是项目偏好，再次是启动环境变量 `DEV_WORKFLOW_AUTONOMY`，最后回落到 A3。说“查看当前档位”可以分别核对本任务的临时要求和项目默认值，说“清除项目档位”即可恢复继承。
 
-AI 在当前会话中按档位决定是否继续。遇到实质性方向取舍、缺少预算或授权仍会停下相关工作。档位不会让会话在后台常驻，也不会放宽 Git、部署或数据操作限制。命令与示例见[自主推进档位](core/docs/WORKFLOW-CORE-REFERENCE.md#自主推进档位)。已有项目按[升级指南](core/docs/WORKFLOW-UPGRADE.md)更新 Core 后即可使用，无需迁移项目配置。
+跨阶段任务的检查点会保留原始交付目标。[结束检查](core/docs/WORKFLOW-CORE-REFERENCE.md#结束检查)会在部分工作受阻时选出仍能执行的步骤。AI 在当前会话中按档位决定是否继续。遇到实质性方向取舍、缺少预算或授权仍会停下相关工作。档位不会让会话在后台常驻，也不会放宽 Git、部署或数据操作限制。命令与示例见[自主推进档位](core/docs/WORKFLOW-CORE-REFERENCE.md#自主推进档位)。已有项目按[升级指南](core/docs/WORKFLOW-UPGRADE.md)更新 Core 后即可使用，无需迁移项目配置。
 
 ## 分发仓库结构
 

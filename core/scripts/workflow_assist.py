@@ -4,6 +4,7 @@
 Installed automatically with Core so AI agents in ANY target repository can
 execute natural-language user requests without the user typing CLI commands:
 - `autonomy`: read or set how far to proceed between user decisions
+- `stop-check`: decide whether an active delivery can end after a stage
 - `discover`: 1-second static repo profiler & `PROJECT-SUMMARY.md` / `workflow.config.json` initializer
 - `lessons`: select general engineering lessons or screen one local candidate
 - `plan`: combine task scope, risk and acceptance evidence into a verification plan
@@ -111,6 +112,7 @@ def _atomic_write(path: Path, data: bytes, *, mode: int | None = None) -> None:
         raise
 
 
+CONTINUATIONS = ["plannedStage", "requiredGap", "goalExploration"]
 AUTONOMY = {"A1": "精细控制", "A2": "计划执行", "A3": "自主推进", "A4": "目标驱动"}
 
 
@@ -193,7 +195,7 @@ def _autonomy(root: Path, task: str | None, *, setting: str | None = None, reset
         "name": AUTONOMY[level],
         "source": source,
         "confirmPlan": level in ("A1", "A2"),
-        "continueWhen": ["plannedStage", "requiredGap", "goalExploration"][: int(level[1]) - 1],
+        "continueWhen": CONTINUATIONS[: int(level[1]) - 1],
     }
 
 
@@ -209,6 +211,43 @@ def _task_policy(root: Path, override: str | None, handoff: dict) -> dict:
     if not override and saved in AUTONOMY and saved <= policy["level"]:
         return {**_autonomy(root, saved), "source": "checkpoint"}
     return policy
+
+
+def _stop_check(
+    report: dict,
+    policy: dict,
+    ready: list[list[str]],
+    blocked: str | None = None,
+    resume_when: str | None = None,
+    accepted: str | None = None,
+) -> dict:
+    """Assess declared, already authorized work. A matching snapshot alone proves no outcome."""
+    if any(value is not None and not value.strip() for value in (blocked, resume_when, accepted)):
+        raise ValueError("empty evidence or blocker")
+    if accepted and (ready or blocked):
+        raise ValueError("acceptance conflicts with remaining work")
+    if (resume_when and not blocked) or (blocked and not ready and not resume_when):
+        raise ValueError("a full pause needs both --blocked and --resume-when")
+    for kind, step in ready:
+        if kind not in CONTINUATIONS or not step.strip():
+            raise ValueError("expected a continuation kind and a non-empty action")
+    if report["status"] != "matched" or "level" not in policy or not report.get("goal"):
+        return {"action": "review", "mayStop": False, "reason": "核对目标、档位和接续证据后重判"}
+    if accepted:
+        return {"action": "deliver", "mayStop": True, "evidence": accepted}
+    # A blocked branch cannot veto independent work within the authorized scope.
+    for kind, step in ready:
+        if kind in policy["continueWhen"]:
+            return {"action": "continue", "mayStop": False, "kind": kind, "nextStep": step}
+    if ready:
+        return {"action": "confirm", "mayStop": True, "reason": "下一阶段超出当前档位"}
+    if blocked:
+        return {"action": "pause", "mayStop": True, "blocked": blocked, "resumeWhen": resume_when}
+    return {
+        "action": "assess",
+        "mayStop": False,
+        "reason": "按原目标核对下一步与独立可做项，运行 stop-check。阶段完成不能代替目标验收。",
+    }
 
 
 def _project_root() -> Path:
@@ -883,12 +922,19 @@ def main(argv: list[str] | None = None) -> int:
     p_disc.add_argument("--dry-run", action="store_true")
     p_disc.add_argument("--json", action="store_true")
 
-    for name in ("checkpoint", "resume"):
+    for name in ("checkpoint", "resume", "stop-check"):
         handoff = sub.add_parser(name, allow_abbrev=False)
         handoff.add_argument("--repo", type=Path, action=_StoreOnce)
-        handoff.add_argument("--task", action=_StoreOnce, required=name == "checkpoint")
+        handoff.add_argument("--task", action=_StoreOnce, required=name != "resume")
         if name == "checkpoint":
             handoff.add_argument("--track", action="append", required=True)
+            handoff.add_argument("--goal", action=_StoreOnce, help="Original delivery goal or explicit scope change")
+        if name == "stop-check":
+            handoff.add_argument("--ready", action="append", nargs=2, default=[], metavar=("KIND", "STEP"),
+                                 help="Authorized next action: " + ", ".join(CONTINUATIONS))
+            handoff.add_argument("--accepted", action=_StoreOnce, metavar="EVIDENCE")
+            handoff.add_argument("--blocked", action=_StoreOnce, metavar="REASON")
+            handoff.add_argument("--resume-when", action=_StoreOnce, metavar="CONDITION")
         handoff.add_argument("--autonomy", choices=AUTONOMY, action=_StoreOnce, help="One-task override")
 
     lookup = sub.add_parser("knowledge", help="Read-only feature and change impact lookup")
@@ -946,22 +992,44 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         print(json.dumps(policy, ensure_ascii=False, indent=2))
         return 0
-    if args.cmd in ("plan", "checkpoint", "resume"):
-        from workflow_resume import TASK_ID, checkpoint, resume
+    if args.cmd in ("plan", "checkpoint", "resume", "stop-check"):
+        from workflow_resume import TASK_ID, checkpoint, resume, task_goal
 
         if args.task is not None and not TASK_ID.fullmatch(args.task):
             parser.error("invalid task ID")
         # An unscoped plan must not borrow another task's preference.
-        handoff_report = resume(root, args.task) if args.task or args.cmd == "resume" else {}
+        handoff_report = {}
+        if args.task or args.cmd == "resume":
+            # Final acceptance need not invent a successor just to pass the handoff check.
+            accepting = args.cmd == "stop-check" and bool(args.accepted)
+            handoff_report = resume(root, args.task, require_step=not accepting)
         policy = _task_policy(root, args.autonomy, handoff_report)
+        if args.cmd == "stop-check":
+            try:
+                decision = _stop_check(handoff_report, policy, args.ready, args.blocked, args.resume_when, args.accepted)
+            except ValueError as exc:
+                parser.error(str(exc))
+            decision.update(task=args.task, goal=handoff_report.get("goal"), autonomy=policy)
+            if decision["action"] == "review":
+                decision["handoff"] = handoff_report
+            print(json.dumps(decision, ensure_ascii=False, indent=2))
+            return 0 if decision["mayStop"] else 3
         if args.cmd == "resume":
             handoff_report["autonomy"] = policy
+            if handoff_report.get("task") and handoff_report["status"] in ("matched", "review"):
+                handoff_report["stopCheck"] = _stop_check(handoff_report, policy, [])
             print(json.dumps(handoff_report, ensure_ascii=False, indent=2))
             return 0
         if args.cmd == "checkpoint":
             if policy["source"] == "invalid":
                 parser.error(policy["error"])
             snap = checkpoint(root, args.task, args.track)
+            goal = args.goal if args.goal is not None else handoff_report.get("goal")
+            if goal is not None:
+                try:
+                    snap["goal"] = task_goal(goal)
+                except ValueError as exc:
+                    parser.error(str(exc))
             if policy["source"] in ("task", "checkpoint"):
                 snap["taskAutonomy"] = policy["level"]
             print("checkpoint: " + json.dumps(snap))
@@ -997,6 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
                     report["handoff"] = {
                         "task": args.task,
                         "status": handoff_report["status"],
+                        "goal": handoff_report.get("goal"),
                         "issues": handoff_report["issues"],
                         "changed": handoff_report["changed"],
                     }

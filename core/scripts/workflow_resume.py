@@ -107,7 +107,7 @@ def checkpoint(root: Path, task: str, paths: list[str]) -> dict:
     return result
 
 
-def tasks(board: str) -> dict[str, str]:
+def tasks(board: str) -> dict[str, tuple[str, str]]:
     """Recognize the shipped active table only. Custom formats require human/AI interpretation."""
     rows = {}
     active = False
@@ -133,7 +133,7 @@ def tasks(board: str) -> dict[str, str]:
         if len(fields) < 4 or not TASK_ID.fullmatch(key) or key in rows:
             raise ValueError("unrecognized task row")
         link = re.fullmatch(r"\[.*?\]\(([^)]+)\)", fields[3])
-        rows[key] = (link[1] if link else fields[3]).strip("`")
+        rows[key] = (link[1] if link else fields[3]).strip("`"), fields[1]
     if not rows and not (
         sections == 1
         and len(table) >= 2
@@ -235,7 +235,13 @@ def compare(root: Path, snap: dict, report: dict) -> None:
             report["changed"].append(name)
 
 
-def resume(root: Path, task: str | None) -> dict:
+def task_goal(value: object) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 500 or len(value.splitlines()) != 1 or value.endswith(("\r", "\n")):
+        raise ValueError("expected a one-line delivery goal of up to 500 characters")
+    return value.strip()
+
+
+def resume(root: Path, task: str | None, *, require_step: bool = True) -> dict:
     report: dict = {"status": "unknown", "issues": [], "changed": [], "git": revision(root)}
     issues = report["issues"]
     if not report["git"]["head"]:
@@ -264,7 +270,10 @@ def resume(root: Path, task: str | None) -> dict:
             issues.append("task.unverified")
             return report
         report["task"] = task
-        name = report["context"] = context_path(board, rows[task])
+        link, title = rows[task]
+        if title and len(title) <= 500:
+            report["goal"] = title
+        name = report["context"] = context_path(board, link)
         if not name.endswith(".md"):
             raise ValueError("expected markdown")
         try:
@@ -298,6 +307,8 @@ def resume(root: Path, task: str | None) -> dict:
                 if not isinstance(snap, dict):
                     raise ValueError("invalid checkpoint")
                 compare(root, snap, report)
+                if "goal" in snap:
+                    report["goal"] = task_goal(snap["goal"])
             except (ValueError, RecursionError):
                 issues.append("checkpoint.invalid")
                 raise
@@ -312,7 +323,7 @@ def resume(root: Path, task: str | None) -> dict:
         step = re.search(r"^## 下一步[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
         if step and (value := re.sub(r"<!--.*?-->", "", step[1], flags=re.S).strip()):
             report["nextStep"] = value[:500]
-        else:
+        elif require_step:
             issues.append("context.next_missing")
         report["status"] = "review" if issues or report["changed"] else "matched"
     except (ValueError, OSError, RecursionError):
